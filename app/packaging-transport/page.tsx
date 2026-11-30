@@ -18,9 +18,10 @@ import { getSectionForMode, isReceivingSection, isBiltyRequired, FIELD_DEFS, typ
 import { MobileRecordCard } from "@/components/mobile-record-card"
 import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge } from "@/components/shared"
 import { toast } from "sonner"
+import { plannedActualFirst } from "@/lib/stage-columns"
 
 // Column definitions for Pending tab
-const pendingColumns = [
+const pendingColumns = plannedActualFirst([
   { key: "actions", label: "Actions", searchable: false },
   { key: "draftStatus", label: "Status", searchable: false },
   { key: "timestamp", label: "Timestamp", searchable: true },
@@ -36,10 +37,10 @@ const pendingColumns = [
   { key: "itemList", label: "Item List", searchable: false },
   { key: "accessories", label: "Accessories", searchable: true },
   { key: "planned", label: "Planned", searchable: true },
-]
+])
 
 // Column definitions for History tab
-const historyColumns = [
+const historyColumns = plannedActualFirst([
   ...pendingColumns.filter((col) => col.key !== "actions" && col.key !== "draftStatus"),
   { key: "beforePhoto", label: "Before Photo", searchable: false },
   { key: "afterPhoto", label: "After Photo", searchable: false },
@@ -56,7 +57,7 @@ const historyColumns = [
   { key: "receivingCopy", label: "Receiving's Copy", searchable: false },
   { key: "createdBy", label: "Created By", searchable: true },
   { key: "actual", label: "Actual", searchable: true },
-]
+])
 
 // Only Timestamp, Order No., Quotation No., Company Name, Contact Person
 // Name, Contact Number, Invoice Number, Invoice Copy, Invoice Date are

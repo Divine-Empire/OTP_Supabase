@@ -15,9 +15,10 @@ import { mapCertiHardcopyRowToUI } from "@/lib/otp-utils"
 import { invalidateSidebarPendingCounts } from "@/components/layout/sidebar"
 import { MobileRecordCard } from "@/components/mobile-record-card"
 import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge } from "@/components/shared"
+import { plannedActualFirst } from "@/lib/stage-columns"
 
 // Column definitions for Pending tab
-const pendingColumns = [
+const pendingColumns = plannedActualFirst([
   { key: "actions", label: "Actions", searchable: false },
   { key: "timestamp", label: "Timestamp", searchable: true },
   { key: "orderNo", label: "Order No.", searchable: true },
@@ -36,14 +37,14 @@ const pendingColumns = [
   { key: "hardcopyDeliveryAddress", label: "Hardcopy Address", searchable: true },
   { key: "itemList", label: "Items Packed", searchable: false },
   { key: "planned", label: "Planned", searchable: true },
-]
+])
 
 // Column definitions for History tab
-const historyColumns = [
+const historyColumns = plannedActualFirst([
   ...pendingColumns.filter((col) => col.key !== "actions"),
   { key: "hardcopyUpload", label: "Hardcopy PDF", searchable: false },
   { key: "actual", label: "Actual", searchable: true },
-]
+])
 
 const DEFAULT_HIDDEN_COLUMNS = new Set(["crmName", "contactPersonName", "contactNumber", "quotationNo"])
 

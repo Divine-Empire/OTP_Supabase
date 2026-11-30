@@ -21,9 +21,10 @@ import { filterByAccess, crmNameOptionsFrom } from "@/lib/access"
 import { MobileRecordCard } from "@/components/mobile-record-card"
 import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge } from "@/components/shared"
 import { toast } from "sonner"
+import { plannedActualFirst } from "@/lib/stage-columns"
 
 // Column definitions for Pending tab
-const pendingColumns = [
+const pendingColumns = plannedActualFirst([
   { key: "actions", label: "Actions", searchable: false },
   { key: "timestamp", label: "Timestamp", searchable: true },
   { key: "orderNo", label: "Order No.", searchable: true },
@@ -47,12 +48,12 @@ const pendingColumns = [
   { key: "totalOrderQty", label: "Total Order Qty", searchable: true },
   { key: "amount", label: "Amount", searchable: true },
   { key: "planned", label: "Planned", searchable: true },
-]
+])
 
 // Column definitions for the "Payment Against PI" tab — sits between
 // Pending and History: a row lands here once PI Number/Amount/Upload is
 // submitted, and stays until Payment Received (Yes/No) is confirmed.
-const paymentAgainstPiColumns = [
+const paymentAgainstPiColumns = plannedActualFirst([
   { key: "actionsPayment", label: "Actions", searchable: false },
   ...pendingColumns.filter((col) => col.key !== "actions"),
   { key: "piNumber", label: "PI Number", searchable: true },
@@ -60,10 +61,10 @@ const paymentAgainstPiColumns = [
   { key: "piUpload", label: "PI Upload", searchable: false },
   { key: "remark", label: "Remark", searchable: true },
   { key: "createdBy", label: "Created By", searchable: true },
-]
+])
 
 // Column definitions for History tab
-const historyColumns = [
+const historyColumns = plannedActualFirst([
   ...pendingColumns.filter((col) => col.key !== "actions"),
   { key: "piNumber", label: "PI Number", searchable: true },
   { key: "piAmount", label: "PI Amount", searchable: false },
@@ -73,7 +74,7 @@ const historyColumns = [
   { key: "paymentReceived", label: "Payment Received", searchable: true },
   { key: "paymentRemark", label: "Payment Remark", searchable: true },
   { key: "actual", label: "Actual", searchable: true },
-]
+])
 
 export default function ProformaInvoicePage() {
   const [orders, setOrders] = useState<any[]>([])

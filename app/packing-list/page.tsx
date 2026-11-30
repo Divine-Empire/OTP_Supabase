@@ -17,7 +17,8 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu"
-import { Trash2, RefreshCw, Eye, ScanLine, ArrowLeftRight, Bell } from "lucide-react"
+import { Trash2, RefreshCw, Eye, ScanLine, ArrowLeftRight, Bell, Filter } from "lucide-react"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useServerHistory } from "@/hooks/use-server-history"
 import { stageDeepLink } from "@/lib/deep-link"
 import { useAuth } from "@/components/auth-provider"
@@ -28,6 +29,7 @@ import { toast } from "@/components/ui/use-toast"
 import { MobileRecordCard } from "@/components/mobile-record-card"
 import { ScannedItemListPdfButton } from "./scanned_item_list_pdf"
 import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable } from "@/components/shared"
+import { plannedActualFirst } from "@/lib/stage-columns"
 
 // One row per distinct item (grouped by itemMatchKey), not per QR scan.
 // Purchase-FMS-Supabase's serial format is "SN-<vendorCode>/<encodedDate>/<seq>"
@@ -185,7 +187,7 @@ function clearDraft(orderId: string, username: string) {
 // (stage-1-specific columns like isOrderAcceptable/orderAcceptanceChecklist/
 // remarks and the never-implemented dispatch/delivery columns are dropped;
 // this stage's own outcome columns are added in historyColumns below).
-const pendingColumns = [
+const pendingColumns = plannedActualFirst([
   { key: "actions", label: "Actions", searchable: false },
   { key: "status", label: "Status", searchable: true },
   { key: "timestamp", label: "Timestamp", searchable: true },
@@ -210,10 +212,10 @@ const pendingColumns = [
   { key: "totalOrderQty", label: "Total Order Qty", searchable: true },
   { key: "amount", label: "Amount", searchable: true },
   { key: "planned", label: "Planned", searchable: true },
-]
+])
 
 // Column definitions for History tab — base columns + this stage's own outcome
-const historyColumns = [
+const historyColumns = plannedActualFirst([
   { key: "historyEdit", label: "Edit", searchable: false },
   { key: "preInvoiceStatus", label: "Pre-Invoice", searchable: false },
   ...pendingColumns
@@ -224,7 +226,7 @@ const historyColumns = [
   { key: "accessories", label: "Accessories", searchable: true },
   { key: "actual", label: "Actual", searchable: true },
   { key: "overResolvedItems", label: "Quotation Mismatch", searchable: false },
-]
+])
 
 export default function CheckInventoryPage() {
   const [orders, setOrders] = useState<any[]>([])
@@ -489,6 +491,10 @@ export default function CheckInventoryPage() {
     }
     return chips
   }, [crmNameFilter, availabilityFilter, onlyEditable, currentTab])
+
+  // Shown as the badge on the Filters button; the status / editable filters only exist on History.
+  const activeFilterCount =
+    (crmNameFilter !== "all" ? 1 : 0) + (currentTab === "history" ? (availabilityFilter !== "all" ? 1 : 0) + (onlyEditable ? 1 : 0) : 0)
 
   const handleClearAllFilters = () => {
     setSearchTerm("")
@@ -1242,46 +1248,61 @@ export default function CheckInventoryPage() {
             placeholder="Search order no, company, contact, quotation..."
             className="min-w-[220px] flex-1"
           />
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="w-[180px]">
-              <Select value={crmNameFilter} onValueChange={setCrmNameFilter}>
-                <SelectTrigger className="h-9 text-xs border-input bg-card">
-                  <SelectValue placeholder="All CRM Names" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all" className="text-xs">
-                    All CRM Names
-                  </SelectItem>
-                  {crmNameOptions.map((name) => (
-                    <SelectItem key={name} value={name} className="text-xs">
-                      {name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            {currentTab === "history" && (
-              <div className="w-[180px]">
-                <Select value={availabilityFilter} onValueChange={setAvailabilityFilter}>
+          {/* CRM Name, Status and "not yet processed in Pre-Invoice" live in one Filters popover, so the tabs,
+              search and buttons stay on a single row. */}
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button variant="outline" size="sm" className="h-9 gap-1.5 text-xs font-medium border-input bg-card hover:bg-accent">
+                <Filter className="h-3.5 w-3.5" />
+                <span>Filters</span>
+                {activeFilterCount > 0 && (
+                  <span className="rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground">{activeFilterCount}</span>
+                )}
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-72 space-y-3">
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-muted-foreground">CRM Name</p>
+                <Select value={crmNameFilter} onValueChange={setCrmNameFilter}>
                   <SelectTrigger className="h-9 text-xs border-input bg-card">
-                    <SelectValue placeholder="Filter by status" />
+                    <SelectValue placeholder="All CRM Names" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all" className="text-xs">All Statuses</SelectItem>
-                    <SelectItem value="Available" className="text-xs">Available</SelectItem>
-                    <SelectItem value="Not Available" className="text-xs">Not Available</SelectItem>
-                    <SelectItem value="Partial" className="text-xs">Partial</SelectItem>
+                    <SelectItem value="all" className="text-xs">
+                      All CRM Names
+                    </SelectItem>
+                    {crmNameOptions.map((name) => (
+                      <SelectItem key={name} value={name} className="text-xs">
+                        {name}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
-            )}
-            {currentTab === "history" && (
-              <label className="flex items-center gap-2 text-xs text-muted-foreground whitespace-nowrap cursor-pointer select-none">
-                <Checkbox checked={onlyEditable} onCheckedChange={(c) => setOnlyEditable(c === true)} />
-                <span>Not yet processed in Pre-Invoice</span>
-              </label>
-            )}
-          </div>
+              {currentTab === "history" && (
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-muted-foreground">Status</p>
+                  <Select value={availabilityFilter} onValueChange={setAvailabilityFilter}>
+                    <SelectTrigger className="h-9 text-xs border-input bg-card">
+                      <SelectValue placeholder="Filter by status" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all" className="text-xs">All Statuses</SelectItem>
+                      <SelectItem value="Available" className="text-xs">Available</SelectItem>
+                      <SelectItem value="Not Available" className="text-xs">Not Available</SelectItem>
+                      <SelectItem value="Partial" className="text-xs">Partial</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+              {currentTab === "history" && (
+                <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
+                  <Checkbox checked={onlyEditable} onCheckedChange={(c) => setOnlyEditable(c === true)} />
+                  <span>Not yet processed in Pre-Invoice</span>
+                </label>
+              )}
+            </PopoverContent>
+          </Popover>
           <DropdownMenu onOpenChange={(open) => open && fetchNotifications()}>
             <DropdownMenuTrigger asChild>
               <Button variant="outline" size="sm" className="relative h-9 gap-1.5 text-xs font-medium border-input bg-card hover:bg-accent" aria-label="Notifications">
@@ -1319,10 +1340,11 @@ export default function CheckInventoryPage() {
             onClick={fetchOrders}
             variant="outline"
             size="sm"
-            className="h-9 gap-1.5 text-xs font-medium border-input bg-card hover:bg-accent"
+            aria-label="Refresh"
+            title="Refresh"
+            className="h-9 w-9 p-0 border-input bg-card hover:bg-accent"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            <span>Refresh</span>
           </Button>
 
           <ColumnSelector

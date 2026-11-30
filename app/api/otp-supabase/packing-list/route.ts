@@ -22,10 +22,14 @@ async function enrichOrderItemsWithCode(supabase: ReturnType<typeof getSupabaseA
   }
   if (allNames.size === 0) return rows
 
-  const { data: masterItems } = await supabase
-    .from("lto_items")
-    .select("item_name, item_code")
-    .in("item_name", Array.from(allNames))
+  // Names go in chunks (a long .in() list makes the request URL too long) and run in parallel;
+  // a failed lookup is logged instead of silently leaving every item_code empty.
+  const nameList = Array.from(allNames)
+  const chunks: string[][] = []
+  for (let i = 0; i < nameList.length; i += 80) chunks.push(nameList.slice(i, i + 80))
+  const results = await Promise.all(chunks.map((chunk) => supabase.from("lto_items").select("item_name, item_code").in("item_name", chunk)))
+  for (const r of results) if (r.error) console.error("packing-list: item_code lookup failed:", r.error.message)
+  const masterItems = results.flatMap((r) => r.data || [])
 
   const codeByName = new Map(
     (masterItems || []).map((m: any) => [(m.item_name || "").trim().toLowerCase(), m.item_code])
@@ -140,8 +144,10 @@ async function loadAccounted(supabase: ReturnType<typeof getSupabaseAdmin>, orde
     if (!acc.name.has(key)) acc.name.set(key, name!)
   }
 
-  for (let i = 0; i < ids.length; i += 100) {
-    const chunk = ids.slice(i, i + 100)
+  const chunks: string[][] = []
+  for (let i = 0; i < ids.length; i += 100) chunks.push(ids.slice(i, i + 100))
+  // Chunks run in parallel (they only add into the shared maps).
+  await Promise.all(chunks.map(async (chunk) => {
     const [queues, ledgers, indents] = await Promise.all([
       fetchAll(() => supabase.from("otp_pre_invoice_queue").select("id, order_id, items").in("order_id", chunk).order("id")),
       fetchAll(() =>
@@ -154,7 +160,7 @@ async function loadAccounted(supabase: ReturnType<typeof getSupabaseAdmin>, orde
     for (const row of queues) for (const it of row.items || []) add(row.order_id, it.item_name, Number(it.qty) || 0)
     for (const row of ledgers) add(row.order_id, row.item_name, Number(row.shortage_qty) || 0)
     for (const row of indents) for (const it of row.items || []) add(row.order_id, it.item_name, Number(it.qty) || 0)
-  }
+  }))
   return byOrder
 }
 
@@ -444,36 +450,41 @@ export async function GET(request: Request) {
       return pageJson(shaped, count, hp, await crmFacet(supabase, "otp_v_check_inventory_history", hp))
     }
 
-    // Cross-order released-stock hints — one query, reused across all three
-    // buckets below (see fetchOpenReleasedStockByName's own comment).
-    const releasedStockByName = await fetchOpenReleasedStockByName(supabase)
+    // Pending — everything below is a handful of requests, run in parallel (Database/90):
+    //   * released-stock hints (one query),
+    //   * the "new" bucket from a pending view (no full-table downloads),
+    //   * the outstanding shortage ledger rows,
+    //   * the quotation-drift reconciliation of EVERY scanned order, done in SQL
+    //     (otp_packing_list_drift) — only the few orders whose live items differ come back,
+    //   * the caller's access.
+    const [releasedStockByName, newRows, ledgerRows, driftRes, access] = await Promise.all([
+      fetchOpenReleasedStockByName(supabase),
+      fetchAll(() =>
+        supabase.from("otp_v_check_inventory_new_pending").select("*").order("created_at", { ascending: false }).order("id")
+      ),
+      // --- "repeat" rows: orders with an outstanding otp_check_inventory_shortage
+      // ledger (created once Indent Creation's Material Received is answered).
+      fetchAll(() =>
+        supabase
+          .from("otp_check_inventory_shortage")
+          .select("*, order:otp_orders(*)")
+          .eq("status", "pending")
+          .order("created_at", { ascending: false })
+          .order("id")
+      ),
+      supabase.rpc("otp_packing_list_drift"),
+      requestAccess(request),
+    ])
+    if (driftRes.error) throw driftRes.error
+    const driftByOrder = new Map<string, { name: string; delta: number }[]>(
+      ((driftRes.data || []) as { order_id: string; diffs: { name: string; delta: number }[] }[]).map((r) => [
+        r.order_id,
+        (r.diffs || []).map((d) => ({ name: d.name, delta: Number(d.delta) })),
+      ])
+    )
 
     // --- "new" rows: orders whose stage-2 planned date is set but that
     // have NEVER had an otp_check_inventory row.
-    const everScannedIds: string[] = Array.from(
-      new Set(
-        (await fetchAll(() => supabase.from("otp_check_inventory").select("id, order_id").order("id")))
-          .map((r: any) => r.order_id)
-          .filter(Boolean)
-      )
-    )
-    const scannedSet = new Set(everScannedIds)
-
-    // Filtered in memory rather than a `NOT IN (...)` URL filter, which grows
-    // with every order ever scanned.
-    const plannedOrderIds = (
-      await fetchAll(() =>
-        supabase.from("otp_orders_acceptable").select("id, order_id").not("check_inventory_planned", "is", null).order("id")
-      )
-    ).map((r: any) => r.order_id)
-    const newRows = (
-      await fetchByIds(
-        plannedOrderIds.filter((id: string) => id && !scannedSet.has(id)),
-        (chunk) =>
-          supabase.from("otp_orders_acceptable").select("*, order:otp_orders(*)").in("order_id", chunk).not("check_inventory_planned", "is", null)
-      )
-    ).sort((a: any, b: any) => (a.created_at < b.created_at ? 1 : -1))
-
     const newShaped = newRows.map((r: any) => {
       const { order, ...acceptance } = r
       if (order?.items) {
@@ -485,110 +496,89 @@ export async function GET(request: Request) {
       return { order, acceptance, inventory: null, scanType: "new", shortageItems: [] }
     })
 
-    // --- "repeat" rows: orders with an outstanding otp_check_inventory_shortage
-    // ledger (created once Indent Creation's Material Received is answered).
-    const ledgerRows = await fetchAll(() =>
-      supabase
-        .from("otp_check_inventory_shortage")
-        .select("*, order:otp_orders(*)")
-        .eq("status", "pending")
-        .order("created_at", { ascending: false })
-        .order("id")
-    )
-
     const repeatOrderIds: string[] = Array.from(new Set(ledgerRows.map((r: any) => r.order_id)))
-    const acceptanceByOrder = new Map(
-      (await fetchByIds(repeatOrderIds, (chunk) => supabase.from("otp_orders_acceptable").select("*").in("order_id", chunk))).map(
-        (a: any) => [a.order_id, a]
-      )
-    )
-
     const ledgerByOrder = new Map<string, any[]>()
     for (const r of ledgerRows) {
       if (!ledgerByOrder.has(r.order_id)) ledgerByOrder.set(r.order_id, [])
       ledgerByOrder.get(r.order_id)!.push(r)
     }
 
-    const alreadyRepeatIds = new Set(repeatOrderIds)
-    const settledScannedIds = everScannedIds.filter((id: string) => !alreadyRepeatIds.has(id))
-    // One batched load for every order either bucket below reconciles.
-    const accounted = await loadAccounted(supabase, [...repeatOrderIds, ...settledScannedIds])
+    // "updated" candidates: scanned orders mid-no-repeat-cycle whose live items now want MORE than was
+    // accounted for. The drift query already narrowed this to a few orders, so only those are loaded.
+    const repeatSet = new Set(repeatOrderIds)
+    const updatedOrderIds = Array.from(driftByOrder.entries())
+      .filter(([oid, diffs]) => !repeatSet.has(oid) && diffs.some((d) => d.delta > 0))
+      .map(([oid]) => oid)
+
+    const [repeatAcceptanceRows, updatedOrders, updatedAcceptanceRows] = await Promise.all([
+      fetchByIds(repeatOrderIds, (chunk) => supabase.from("otp_orders_acceptable").select("*").in("order_id", chunk)),
+      fetchByIds(updatedOrderIds, (chunk) => supabase.from("otp_orders").select("*").in("id", chunk)),
+      fetchByIds(updatedOrderIds, (chunk) => supabase.from("otp_orders_acceptable").select("*").in("order_id", chunk)),
+    ])
+    const acceptanceByOrder = new Map(repeatAcceptanceRows.map((a: any) => [a.order_id, a]))
 
     const repeatShaped = repeatOrderIds.map((orderId) => {
-        const rows = ledgerByOrder.get(orderId)!
-        const order = rows[0].order
+      const rows = ledgerByOrder.get(orderId)!
+      const order = rows[0].order
 
-        const shortageItems = rows.map((r: any) => ({
-          shortageLedgerId: r.id as string | null,
-          item_code: r.item_code,
-          item_name: r.item_name,
-          shortage_qty: Number(r.shortage_qty) || 0,
-          releasedStockAvailable: releasedStockByName.get(nameKey(r.item_name)) || [],
-        }))
+      const shortageItems = rows.map((r: any) => ({
+        shortageLedgerId: r.id as string | null,
+        item_code: r.item_code,
+        item_name: r.item_name,
+        shortage_qty: Number(r.shortage_qty) || 0,
+        releasedStockAvailable: releasedStockByName.get(nameKey(r.item_name)) || [],
+      }))
 
-        // Merge in any live quotation-drift on top of the ledger's own
-        // frozen items — accountedFor already sums this order's own pending
-        // ledger rows, so delta here is purely what's missing beyond them,
-        // safe to add without double-counting.
-        const diffs = diffsFor(accounted.get(orderId), order?.items || [])
-        for (const inc of diffs.filter((d) => d.delta > 0)) {
-          const key = nameKey(inc.name)
-          const existing = shortageItems.find((si) => nameKey(si.item_name) === key)
-          if (existing) {
-            existing.shortage_qty += inc.delta
-          } else {
-            shortageItems.push({
-              shortageLedgerId: null,
-              item_code: null, // backfilled below once enrichOrderItemsWithCode resolves order.items codes
-              item_name: inc.name,
-              shortage_qty: inc.delta,
-              releasedStockAvailable: releasedStockByName.get(nameKey(inc.name)) || [],
-            })
-          }
+      // Merge in any live quotation-drift on top of the ledger's own
+      // frozen items — the accounted side already includes this order's own
+      // pending ledger rows, so delta here is purely what's missing beyond
+      // them, safe to add without double-counting.
+      for (const inc of (driftByOrder.get(orderId) || []).filter((d) => d.delta > 0)) {
+        const key = nameKey(inc.name)
+        const existing = shortageItems.find((si) => nameKey(si.item_name) === key)
+        if (existing) {
+          existing.shortage_qty += inc.delta
+        } else {
+          shortageItems.push({
+            shortageLedgerId: null,
+            item_code: null, // backfilled below once enrichOrderItemsWithCode resolves order.items codes
+            item_name: inc.name,
+            shortage_qty: inc.delta,
+            releasedStockAvailable: releasedStockByName.get(nameKey(inc.name)) || [],
+          })
         }
+      }
 
-        return {
-          order,
-          acceptance: acceptanceByOrder.get(orderId) || null,
-          inventory: null,
-          scanType: "repeat",
-          shortageItems,
-        }
-      })
+      return {
+        order,
+        acceptance: acceptanceByOrder.get(orderId) || null,
+        inventory: null,
+        scanType: "repeat",
+        shortageItems,
+      }
+    })
 
     // --- "updated" rows: orders that have been scanned before (not "new")
     // and have no outstanding repeat-ledger right now, but whose LIVE
     // order.items no longer matches what Packing List last accounted for —
     // see computeReconciliation's comment. Orders still mid-repeat-cycle are
-    // excluded here because their drift is already merged into "repeat"
-    // above (see repeatShaped) — never double-surfaced in both buckets.
-    let updatedShaped: any[] = []
-    if (settledScannedIds.length > 0) {
-      const [settledOrders, settledAcceptanceRows] = await Promise.all([
-        fetchByIds(settledScannedIds, (chunk) => supabase.from("otp_orders").select("*").in("id", chunk)),
-        fetchByIds(settledScannedIds, (chunk) => supabase.from("otp_orders_acceptable").select("*").in("order_id", chunk)),
-      ])
-      const settledAcceptanceMap = new Map(settledAcceptanceRows.map((a: any) => [a.order_id, a]))
-
-      const results = settledOrders.map((order: any) => {
-          const diffs = diffsFor(accounted.get(order.id), order.items || [])
-          const increases = diffs.filter((d) => d.delta > 0)
-          if (increases.length === 0) return null
-          return {
-            order,
-            acceptance: settledAcceptanceMap.get(order.id) || null,
-            inventory: null,
-            scanType: "updated",
-            shortageItems: increases.map((d) => ({
-              item_code: null, // backfilled below once enrichOrderItemsWithCode resolves order.items codes
-              item_name: d.name,
-              shortage_qty: d.delta, // "qty to check" — not an existing outstanding shortage
-              releasedStockAvailable: releasedStockByName.get(nameKey(d.name)) || [],
-            })),
-          }
-        })
-      updatedShaped = results.filter(Boolean) as any[]
-    }
+    // excluded because their drift is already merged into "repeat" above —
+    // never double-surfaced in both buckets.
+    const updatedAcceptanceMap = new Map(updatedAcceptanceRows.map((a: any) => [a.order_id, a]))
+    const updatedShaped: any[] = updatedOrders.map((order: any) => ({
+      order,
+      acceptance: updatedAcceptanceMap.get(order.id) || null,
+      inventory: null,
+      scanType: "updated",
+      shortageItems: (driftByOrder.get(order.id) || [])
+        .filter((d) => d.delta > 0)
+        .map((d) => ({
+          item_code: null, // backfilled below once enrichOrderItemsWithCode resolves order.items codes
+          item_name: d.name,
+          shortage_qty: d.delta, // "qty to check" — not an existing outstanding shortage
+          releasedStockAvailable: releasedStockByName.get(nameKey(d.name)) || [],
+        })),
+    }))
 
     const shaped = [...newShaped, ...repeatShaped, ...updatedShaped]
     await enrichOrderItemsWithCode(supabase, shaped)
@@ -603,7 +593,7 @@ export async function GET(request: Request) {
       }
     }
 
-    return NextResponse.json({ success: true, data: scopeRowsByAccess(shaped, await requestAccess(request)) })
+    return NextResponse.json({ success: true, data: scopeRowsByAccess(shaped, access) })
   } catch (err: any) {
     console.error("GET /api/otp-supabase/packing-list exception:", err)
     return NextResponse.json({ success: false, error: err.message }, { status: 500 })

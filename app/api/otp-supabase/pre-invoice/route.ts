@@ -197,8 +197,12 @@ export async function POST(request: Request) {
       )
     }
     const hardcopyWanted = calibrationRequired === "YES" && certHardcopyRequired === "YES"
-    if (hardcopyWanted && (!hardcopyDeliveryType || !hardcopyDeliveryAddress?.trim())) {
+    if (hardcopyWanted && !hardcopyDeliveryType) {
       return NextResponse.json({ success: false, error: "Hardcopy Delivery Add. is required when Cert. Hardcopy Req. is Yes" }, { status: 400 })
+    }
+    // Only "Other" carries a typed address from the form; Billing / Shipping are read from the order below.
+    if (hardcopyWanted && hardcopyDeliveryType === "Other" && !hardcopyDeliveryAddress?.trim()) {
+      return NextResponse.json({ success: false, error: "Please enter the hardcopy delivery address" }, { status: 400 })
     }
 
     const supabase = getSupabaseAdmin()
@@ -221,6 +225,25 @@ export async function POST(request: Request) {
         { success: false, error: "Selected waves must all be pending and belong to the same order" },
         { status: 400 }
       )
+    }
+
+    // Billing / Shipping Address are snapshotted from the order here (not trusted from the browser), so a
+    // later edit of the order's address cannot change where this hardcopy goes.
+    let hardcopyAddress = hardcopyDeliveryAddress?.trim() || ""
+    if (hardcopyWanted && hardcopyDeliveryType !== "Other") {
+      const { data: orderAddr, error: orderAddrError } = await supabase
+        .from("otp_orders")
+        .select("billing_address, shipping_address")
+        .eq("id", primaryRow.order_id)
+        .maybeSingle()
+      if (orderAddrError) throw orderAddrError
+      hardcopyAddress = ((hardcopyDeliveryType === "Billing Address" ? orderAddr?.billing_address : orderAddr?.shipping_address) || "").trim()
+      if (!hardcopyAddress) {
+        return NextResponse.json(
+          { success: false, error: `This order has no ${hardcopyDeliveryType} saved. Choose "Other" and type the delivery address.` },
+          { status: 400 }
+        )
+      }
     }
 
     let releaseRows: any[] = []
@@ -287,7 +310,7 @@ export async function POST(request: Request) {
         cert_hardcopy_required:
           calibrationRequired === "YES" ? (certHardcopyRequired === "YES" ? true : certHardcopyRequired === "NO" ? false : null) : null,
         hardcopy_delivery_type: hardcopyWanted ? hardcopyDeliveryType || null : null,
-        hardcopy_delivery_address: hardcopyWanted ? hardcopyDeliveryAddress?.trim() || null : null,
+        hardcopy_delivery_address: hardcopyWanted ? hardcopyAddress || null : null,
         transport_id: transportId || null,
         gst_number: gstNumber || null,
         vehicle_number: vehicleNumber || null,

@@ -15,9 +15,10 @@ import { mapDeliveryNoteForInvoicePendingRowToUI, mapDeliveryNoteForInvoiceHisto
 import { MobileRecordCard } from "@/components/mobile-record-card"
 import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge } from "@/components/shared"
 import { toast } from "sonner"
+import { plannedActualFirst } from "@/lib/stage-columns"
 
 // Column definitions for Pending tab
-const pendingColumns = [
+const pendingColumns = plannedActualFirst([
   { key: "actions", label: "Actions", searchable: false },
   { key: "timestamp", label: "Timestamp", searchable: true },
   { key: "orderNo", label: "Order No.", searchable: true },
@@ -30,17 +31,17 @@ const pendingColumns = [
   { key: "itemList", label: "Item List", searchable: false },
   { key: "accessories", label: "Accessories", searchable: true },
   { key: "planned", label: "Planned", searchable: true },
-]
+])
 
 // Column definitions for History tab
-const historyColumns = [
+const historyColumns = plannedActualFirst([
   ...pendingColumns.filter((col) => col.key !== "actions"),
   { key: "amount", label: "Amount", searchable: true },
   { key: "dnNumber", label: "DN Number", searchable: true },
   { key: "dnAttachment", label: "DN Attachment", searchable: false },
   { key: "createdBy", label: "Created By", searchable: true },
   { key: "actual", label: "Actual", searchable: true },
-]
+])
 
 export default function DeliveryNoteForInvoicePage() {
   const [orders, setOrders] = useState<any[]>([])

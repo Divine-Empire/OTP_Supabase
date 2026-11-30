@@ -19,9 +19,10 @@ import { MobileRecordCard } from "@/components/mobile-record-card"
 import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge } from "@/components/shared"
 import { toast } from "sonner"
 import { EditInvoiceDialog } from "./edit-invoice-dialog"
+import { plannedActualFirst } from "@/lib/stage-columns"
 
 // Column definitions for Pending tab
-const pendingColumns = [
+const pendingColumns = plannedActualFirst([
   { key: "actions", label: "Actions", searchable: false },
   { key: "timestamp", label: "Timestamp", searchable: true },
   { key: "orderNo", label: "Order No.", searchable: true },
@@ -59,10 +60,10 @@ const pendingColumns = [
   { key: "itemList", label: "Item List", searchable: false },
   { key: "accessories", label: "Accessories", searchable: true },
   { key: "planned", label: "Planned", searchable: true },
-]
+])
 
 // Column definitions for History tab
-const historyColumns = [
+const historyColumns = plannedActualFirst([
   { key: "editInvoice", label: "Actions", searchable: false }, // admin only, see shownColumns
   ...pendingColumns.filter((col) => col.key !== "actions" && col.key !== "totalQty" && col.key !== "pendingQty"),
   { key: "invoiceNumber", label: "Invoice Number", searchable: true },
@@ -76,7 +77,7 @@ const historyColumns = [
   { key: "updatedBy", label: "Updated By", searchable: true },
   { key: "invoicedAt", label: "Invoiced At", searchable: true },
   { key: "actual", label: "Actual", searchable: true },
-]
+])
 
 // Offer Show / Conveyed For Registration Form have no backing DB column
 // (same as order-acceptable, which this page's columns mirror) so are

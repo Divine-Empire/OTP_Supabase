@@ -530,6 +530,8 @@ export function mapPreInvoiceRowToUI(row: any): any {
     contactPersonName: order.contact_person || "",
     contactNumber: order.phone_number || "",
     email: order.email || "",
+    billingAddress: order.billing_address || "",
+    shippingAddress: order.shipping_address || "",
     sourceStage: row.source_stage || "",
     totalQty: order.total_qty || 0,
     pendingQty,

@@ -18,6 +18,7 @@ import { mapIndentCreationRowToUI } from "@/lib/otp-utils"
 import { filterByAccess, crmNameOptionsFrom } from "@/lib/access"
 import { MobileRecordCard } from "@/components/mobile-record-card"
 import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge, useConfirmDialog } from "@/components/shared"
+import { plannedActualFirst } from "@/lib/stage-columns"
 
 // Base columns shared across all 3 tabs.
 const baseColumns = [
@@ -52,13 +53,13 @@ const materialReceivedColumns = [
   ...indentFieldColumns,
 ]
 
-const historyColumns = [
+const historyColumns = plannedActualFirst([
   ...baseColumns,
   ...indentFieldColumns,
   { key: "materialReceived", label: "Material Received", searchable: true },
   { key: "materialReceivedBy", label: "Received By", searchable: true },
   { key: "actual", label: "Actual", searchable: true },
-]
+])
 
 export default function IndentCreationPage() {
   const [pendingOrders, setPendingOrders] = useState<any[]>([])

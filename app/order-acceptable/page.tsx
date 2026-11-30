@@ -21,9 +21,10 @@ import { filterByAccess } from "@/lib/access"
 import { MobileRecordCard } from "@/components/mobile-record-card"
 import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge } from "@/components/shared"
 import { toast } from "sonner"
+import { plannedActualFirst } from "@/lib/stage-columns"
 
 // Column definitions for Pending tab
-const pendingColumns = [
+const pendingColumns = plannedActualFirst([
   { key: "actions", label: "Actions", searchable: false },
   { key: "timestamp", label: "Timestamp", searchable: true },
   { key: "orderNo", label: "Order No.", searchable: true },
@@ -48,16 +49,16 @@ const pendingColumns = [
   { key: "totalOrderQty", label: "Total Order Qty", searchable: true },
   { key: "amount", label: "Amount", searchable: true },
   { key: "planned", label: "Planned", searchable: true },
-]
+])
 
 // Column definitions for History tab (includes 3 additional columns)
-const historyColumns = [
+const historyColumns = plannedActualFirst([
   ...pendingColumns.filter((col) => col.key !== "actions"),
   { key: "isOrderAcceptable", label: "Is Order Acceptable?", searchable: true },
   { key: "orderAcceptanceChecklist", label: "Order Acceptance Checklist", searchable: true },
   { key: "remarks", label: "Remark", searchable: true },
   { key: "actual", label: "Actual", searchable: true },
-]
+])
 
 const checklistItems = [
   "Item Specification",

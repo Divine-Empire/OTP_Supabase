@@ -19,9 +19,10 @@ import { EditCalibrationDialog } from "./edit-calibration-dialog"
 import { MobileRecordCard } from "@/components/mobile-record-card"
 import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge } from "@/components/shared"
 import { toast } from "sonner"
+import { plannedActualFirst } from "@/lib/stage-columns"
 
 // Column definitions for Pending tab
-const pendingColumns = [
+const pendingColumns = plannedActualFirst([
   { key: "actions", label: "Actions", searchable: false },
   { key: "timestamp", label: "Timestamp", searchable: true },
   { key: "orderNo", label: "Order No.", searchable: true },
@@ -36,10 +37,10 @@ const pendingColumns = [
   { key: "itemList", label: "Item List", searchable: false },
   { key: "accessories", label: "Accessories", searchable: true },
   { key: "planned", label: "Planned", searchable: false },
-]
+])
 
 // Column definitions for History tab
-const historyColumns = [
+const historyColumns = plannedActualFirst([
   { key: "editCalibration", label: "Actions", searchable: false }, // admin only, see shownColumns
   ...pendingColumns.filter((col) => col.key !== "actions"),
   { key: "actual", label: "Actual", searchable: true },
@@ -61,7 +62,7 @@ const historyColumns = [
   { key: "remarks", label: "Remarks", searchable: true },
   { key: "createdBy", label: "Created By", searchable: true },
   { key: "invoicedAt", label: "Invoiced At", searchable: true },
-]
+])
 
 // One row per physical unit for serialized items (see packing-list's
 // isNumberedSerial) — Qty is always 1 for those. Bulk items keep one row
