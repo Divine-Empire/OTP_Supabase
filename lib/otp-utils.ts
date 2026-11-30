@@ -833,6 +833,10 @@ export function mapCalibrationHistoryRowToUI(row: any): any {
     hardcopyGenerated: !!row.hardcopy_created_at,
     editedAt: row.certificate_edited_by ? formatDateTime(row.certificate_edited_at) : "",
     editedBy: row.certificate_edited_by || "",
+    // WhatsApp softcopy (Database/93): blank until a message is sent successfully.
+    whatsappStatus: row.whatsapp_sent_status || "",
+    whatsappSentAt: row.whatsapp_sent_status ? formatDateTime(row.whatsapp_sent_at) : "",
+    whatsappError: row.whatsapp_sent_status ? "" : row.whatsapp_error || "",
 
     items: (makeInvoice.items || []).map((it: any) => ({ name: it.item_name, qty: it.qty, itemCode: it.item_code })),
     rawItems: makeInvoice.items || [],

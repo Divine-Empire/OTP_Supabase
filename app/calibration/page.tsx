@@ -8,7 +8,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Label } from "@/components/ui/label"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { RefreshCw, Eye, Filter, FileText } from "lucide-react"
+import { RefreshCw, Eye, Filter, FileText, MessageCircle } from "lucide-react"
+import { WhatsappDialog } from "./whatsapp-dialog"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { CertificateDialog } from "./certificate-formats/certificate-dialog"
 import { EditCertificateDialog } from "./edit-certificate-dialog"
@@ -56,6 +57,8 @@ const historyColumns = plannedActualFirst([
   { key: "actual", label: "Actual", searchable: true },
   { key: "editedAt", label: "Updated At", searchable: true },
   { key: "editedBy", label: "Updated By", searchable: true },
+  { key: "whatsappStatus", label: "WhatsApp Status", searchable: true },
+  { key: "whatsappSentAt", label: "WhatsApp Sent At", searchable: true },
 ])
 
 // Only Timestamp, Order No., Quotation No., Company Name, Contact Person
@@ -71,6 +74,7 @@ const DEFAULT_HIDDEN_COLUMNS = new Set([
   "createdBy",
   "editedAt",
   "editedBy",
+  "whatsappSentAt",
 ])
 
 export default function CalibrationPage() {
@@ -81,6 +85,7 @@ export default function CalibrationPage() {
   const [certificateDialogOpen, setCertificateDialogOpen] = useState(false)
   const [generateOrder, setGenerateOrder] = useState<any>(null)
   const [editCertOrder, setEditCertOrder] = useState<any>(null)
+  const [whatsappOpen, setWhatsappOpen] = useState(false)
   // PDF made by Generate Certificate, keyed by make-invoice id; pre-attached in that order's Process form.
   const [generatedPdfs, setGeneratedPdfs] = useState<Record<string, { file: File; numbers: string[]; snapshot: CertificateSnapshot }>>({})
   const [usingGeneratedPdf, setUsingGeneratedPdf] = useState(false)
@@ -405,6 +410,16 @@ export default function CalibrationPage() {
             placeholder="Search order no, company, contact, quotation, certificate..."
             className="min-w-[220px] flex-1"
           />
+          {currentTab === "history" && (
+            <Button
+              size="sm"
+              className="h-9 gap-1.5 border-transparent bg-green-600 text-xs font-medium text-white hover:bg-green-700"
+              onClick={() => setWhatsappOpen(true)}
+            >
+              <MessageCircle className="h-3.5 w-3.5" />
+              <span>WhatsApp</span>
+            </Button>
+          )}
           <Popover>
             <PopoverTrigger asChild>
               <Button variant="outline" size="sm" className="h-9 gap-1.5 text-xs font-medium border-input bg-card hover:bg-accent">
@@ -501,6 +516,7 @@ export default function CalibrationPage() {
           onOpenChange={(o) => !o && setEditCertOrder(null)}
           onSaved={() => loadProcessedOrders()}
         />
+        <WhatsappDialog open={whatsappOpen} onOpenChange={setWhatsappOpen} onDone={() => loadProcessedOrders()} />
 
         <FilterChips chips={activeChips} onClearAll={handleClearAllFilters} className="-mt-1" />
 
