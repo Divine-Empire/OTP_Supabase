@@ -115,7 +115,6 @@ export async function POST(request: Request) {
         }
         hardcopyColumns = {
           hardcopy_planned: addTatMinutes(new Date(), await getStageTatMinutes("certi_hardcopy")),
-          certificate_snapshot: certificateSnapshot,
         }
       }
     }
@@ -123,6 +122,8 @@ export async function POST(request: Request) {
     const { data, error } = await supabase
       .from("otp_calibration_certificate")
       .insert({
+        // Saved for every wave (not only hardcopy ones) so History's Edit Certificate can reopen it.
+        certificate_snapshot: Array.isArray(certificateSnapshot?.certs) && certificateSnapshot.certs.length > 0 ? certificateSnapshot : null,
         make_invoice_id: makeInvoiceId,
         order_id: makeInvoiceRow.order_id,
         certificate_number: certificateNumber || null,

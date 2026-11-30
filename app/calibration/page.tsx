@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { RefreshCw, Eye, Filter, FileText } from "lucide-react"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { CertificateDialog } from "./certificate-formats/certificate-dialog"
+import { EditCertificateDialog } from "./edit-certificate-dialog"
 import { BatchCertificateDialog, type CertificateSnapshot } from "./certificate-formats/batch-certificate-dialog"
 import { useStageList } from "@/hooks/use-stage-list"
 import { useAuth } from "@/components/auth-provider"
@@ -45,6 +46,7 @@ const pendingColumns = plannedActualFirst([
 
 // Column definitions for History tab
 const historyColumns = plannedActualFirst([
+  { key: "editCertificate", label: "Actions", searchable: false },
   ...pendingColumns.filter((col) => col.key !== "actions"),
   { key: "certificateNumber", label: "Certificate Number", searchable: true },
   { key: "certificateType", label: "Certificate Type", searchable: true },
@@ -52,6 +54,8 @@ const historyColumns = plannedActualFirst([
   { key: "remarks", label: "Remarks", searchable: true },
   { key: "createdBy", label: "Created By", searchable: true },
   { key: "actual", label: "Actual", searchable: true },
+  { key: "editedAt", label: "Updated At", searchable: true },
+  { key: "editedBy", label: "Updated By", searchable: true },
 ])
 
 // Only Timestamp, Order No., Quotation No., Company Name, Contact Person
@@ -65,6 +69,8 @@ const DEFAULT_HIDDEN_COLUMNS = new Set([
   "certificateUpload",
   "remarks",
   "createdBy",
+  "editedAt",
+  "editedBy",
 ])
 
 export default function CalibrationPage() {
@@ -74,6 +80,7 @@ export default function CalibrationPage() {
   const [selectedOrder, setSelectedOrder] = useState<any>(null)
   const [certificateDialogOpen, setCertificateDialogOpen] = useState(false)
   const [generateOrder, setGenerateOrder] = useState<any>(null)
+  const [editCertOrder, setEditCertOrder] = useState<any>(null)
   // PDF made by Generate Certificate, keyed by make-invoice id; pre-attached in that order's Process form.
   const [generatedPdfs, setGeneratedPdfs] = useState<Record<string, { file: File; numbers: string[]; snapshot: CertificateSnapshot }>>({})
   const [usingGeneratedPdf, setUsingGeneratedPdf] = useState(false)
@@ -235,7 +242,8 @@ export default function CalibrationPage() {
           certificateType,
           certificateUploadUrl,
           remarks,
-          certificateSnapshot: wantsHardcopy ? generated?.snapshot : undefined,
+          // Only a snapshot of the PDF actually being attached (a hand-picked file has no matching details).
+          certificateSnapshot: wantsHardcopy || usingGeneratedPdf ? generated?.snapshot : undefined,
           createdBy: currentUser?.fullName || currentUser?.username || "Admin",
         }),
       })
@@ -265,6 +273,25 @@ export default function CalibrationPage() {
   const renderCellContent = (order: any, columnKey: string) => {
     const value = order[columnKey]
     switch (columnKey) {
+      case "editCertificate": {
+        const blocked = order.hardcopyGenerated
+          ? "Certi. Hardcopy is already generated for this order"
+          : !order.hasSnapshot
+          ? "No saved certificate details (generated before this feature)"
+          : ""
+        return (
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 px-2 text-xs border-input bg-card hover:bg-accent"
+            disabled={!!blocked}
+            title={blocked || "Edit Customer Name / Address and regenerate the certificate PDF"}
+            onClick={() => setEditCertOrder(order)}
+          >
+            Edit
+          </Button>
+        )
+      }
       case "actions":
         return (
           <div className="flex items-center gap-1.5">
@@ -469,6 +496,12 @@ export default function CalibrationPage() {
           }
         />
 
+        <EditCertificateDialog
+          order={editCertOrder}
+          onOpenChange={(o) => !o && setEditCertOrder(null)}
+          onSaved={() => loadProcessedOrders()}
+        />
+
         <FilterChips chips={activeChips} onClearAll={handleClearAllFilters} className="-mt-1" />
 
         {/* Unified Enterprise DataTable */}
@@ -480,6 +513,8 @@ export default function CalibrationPage() {
               minWidth:
                 col.key === "actions"
                   ? "230px"
+                  : col.key === "editCertificate"
+                  ? "80px"
                   : col.key === "itemList"
                   ? "110px"
                   : col.key === "companyName"

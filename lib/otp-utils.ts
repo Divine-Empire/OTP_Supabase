@@ -828,6 +828,11 @@ export function mapCalibrationHistoryRowToUI(row: any): any {
     createdBy: row.created_by || "",
     planned: formatDateTime(makeInvoice.calibration_planned),
     actual: formatDateTime(row.created_at),
+    // Edit Certificate (Database/91): needs saved certificate details and no hardcopy PDF yet.
+    hasSnapshot: !!row.has_snapshot,
+    hardcopyGenerated: !!row.hardcopy_created_at,
+    editedAt: row.certificate_edited_by ? formatDateTime(row.certificate_edited_at) : "",
+    editedBy: row.certificate_edited_by || "",
 
     items: (makeInvoice.items || []).map((it: any) => ({ name: it.item_name, qty: it.qty, itemCode: it.item_code })),
     rawItems: makeInvoice.items || [],

@@ -40,6 +40,7 @@ export async function drawWeightBalancePage(doc, values, assets) {
     [
       ["Certificate No.", values.certificateNo],
       ["Instrument Name", values.instrumentName],
+      ["Range", values.range],
       ["Calibration Date", fmtDate(values.calibrationDate)],
       ["Next Calibration Date", fmtDate(values.nextCalibrationDate)],
       ["Quantity", values.quantity],

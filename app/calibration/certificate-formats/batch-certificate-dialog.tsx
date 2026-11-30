@@ -89,7 +89,7 @@ function buildItemCerts(itemIdx: number, item: PrefillItem, p: Prefill, each: bo
       instrumentName,
       calibrationDate: p.invoiceDate,
       nextCalibrationDate: calibrationDueDate(p.invoiceDate, months),
-      quantity: nos(certQty),
+      quantity: base.range ? "" : nos(certQty), // templates with a Range line (WB 6 / 60 kg) have no Quantity line
       // The certificate already prints "Based On", so a stored "Based On 9259 ..." drops the prefix.
       // An item with no stored IS value keeps the format's own default (the CTM formats carry one).
       basedOn: (item.isValue || "").replace(/^\s*based on\s*/i, "").trim() || base.basedOn || "",

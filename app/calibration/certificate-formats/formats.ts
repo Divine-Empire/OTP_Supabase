@@ -170,7 +170,33 @@ export const CTM_2000_FORMAT = createCtmFormat(2000)
 // Each capacity defines its unit ("kg" or "g") and default rows [std, obs, err, unc].
 export type WbRow = [std: string, obs: string, err: string, unc: string]
 
-export const WB_READINGS_BY_CAPACITY: Record<string, { unit: "kg" | "g"; rows: WbRow[] }> = {
+// `range`: capacities whose certificate prints a "Range" line (WB-6 kg / WB-60 kg templates) instead of
+// Quantity / Id No. Others leave it undefined and keep the original layout.
+export const WB_READINGS_BY_CAPACITY: Record<string, { unit: "kg" | "g"; range?: string; rows: WbRow[] }> = {
+  "6kg": {
+    unit: "kg",
+    range: "0 to 6 kg",
+    rows: [
+      ["0", "0.000", "0.000", "0.01"],
+      ["1", "1.002", "+0.002", "0.01"],
+      ["2", "2.003", "+0.003", "0.01"],
+      ["3", "3.004", "+0.004", "0.02"],
+      ["4", "4.005", "+0.005", "0.02"],
+      ["6", "6.007", "+0.007", "0.02"],
+    ],
+  },
+  "60kg": {
+    unit: "kg",
+    range: "0 to 60 kg",
+    rows: [
+      ["0", "0.000", "0.000", "0.02"],
+      ["10", "10.006", "+0.006", "0.03"],
+      ["20", "20.010", "+0.010", "0.04"],
+      ["30", "30.012", "+0.012", "0.04"],
+      ["40", "40.015", "+0.015", "0.05"],
+      ["60", "60.020", "+0.020", "0.05"],
+    ],
+  },
   "5kg": {
     unit: "kg",
     rows: [
@@ -308,7 +334,7 @@ export function resolveWeightBalanceCapacity(itemName: string): string | null {
 
 export function getWeightBalanceDefaults(itemName?: string): CertificateValues {
   const key = itemName ? resolveWeightBalanceCapacity(itemName) : null
-  // A capacity with no table (e.g. 6 kg, 20 kg, 60 kg) starts with an empty readings table to be
+  // A capacity with no table (e.g. 20 kg) starts with an empty readings table to be
   // filled in by hand. It never borrows another capacity's readings, which would print wrong numbers.
   // The blank Certificate tool (no item) shows the 5 kg sample from the docx.
   const spec = !itemName ? WB_READINGS_BY_CAPACITY["5kg"] : key ? WB_READINGS_BY_CAPACITY[key] : undefined
@@ -319,6 +345,8 @@ export function getWeightBalanceDefaults(itemName?: string): CertificateValues {
     instrumentName: itemName || "WEIGHING BALANCE",
     idNo: "",
     wbUnit: unit,
+    range: spec?.range ?? "",
+    ...(spec?.range ? { quantity: "" } : {}),
     basedOn: "IS OIML R-76-1",
     ...Object.fromEntries(
       Array.from({ length: 10 }, (_, i) => WB_COLUMN_KEYS.map((k, c) => [`${k}${i + 1}`, rows[i]?.[c] ?? ""])).flat()
@@ -332,6 +360,7 @@ export const WEIGHT_BALANCE_FORMAT: CertificateFormat = {
   thumbnail: "table",
   fields: [
     ...PARTY_FIELDS,
+    { key: "range", label: "Range", hint: "e.g. 0 to 6 kg - left blank, the line is not printed" },
     { key: "quantity", label: "Quantity" },
     { key: "idNo", label: "Id No.", hint: "Short name of company / short name of instrument / quantity start to end" },
     { key: "basedOn", label: "Based On" },
