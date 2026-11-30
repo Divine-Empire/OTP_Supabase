@@ -132,7 +132,7 @@ export default function ClientConfirmationPage() {
     setItemListDialogOpen(true)
   }
 
-  const isFormValid = materialReceived !== "" && sitePersonName.trim() !== "" && clientContactNumber.trim() !== ""
+  const isFormValid = materialReceived !== "" && sitePersonName.trim() !== ""
 
   // Submits Client Confirmation — inserts a row into
   // otp_client_confirmation (one per otp_packaging_transport record), which is
@@ -141,7 +141,7 @@ export default function ClientConfirmationPage() {
   const handleSubmit = async () => {
     if (!selectedOrder) return
     if (!isFormValid) {
-      toast.error("Material Received, Site-Person Name and Contact Number are all required.")
+      toast.error("Material Received and Site-Person Name are required.")
       return
     }
 
@@ -441,7 +441,7 @@ export default function ClientConfirmationPage() {
 
               <div className="space-y-2">
                 <Label htmlFor="clientContactNumber">
-                  Contact Number <span className="text-destructive font-bold">*</span>
+                  Contact Number
                 </Label>
                 <Input
                   id="clientContactNumber"

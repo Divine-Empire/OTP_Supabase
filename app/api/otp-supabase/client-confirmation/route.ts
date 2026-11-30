@@ -67,7 +67,7 @@ export async function POST(request: Request) {
       packagingTransportId: string
       materialReceived: "Yes" | "No"
       sitePersonName: string
-      contactNumber: string
+      contactNumber?: string
     }
 
     if (!packagingTransportId) {
@@ -78,9 +78,6 @@ export async function POST(request: Request) {
     }
     if (!sitePersonName || !sitePersonName.trim()) {
       return NextResponse.json({ success: false, error: "Site-Person Name is required" }, { status: 400 })
-    }
-    if (!contactNumber || !contactNumber.trim()) {
-      return NextResponse.json({ success: false, error: "Contact Number is required" }, { status: 400 })
     }
 
     const supabase = getSupabaseAdmin()
@@ -102,7 +99,7 @@ export async function POST(request: Request) {
         order_id: parentRow.order_id,
         material_received: materialReceived,
         site_person_name: sitePersonName.trim(),
-        contact_number: contactNumber.trim(),
+        contact_number: contactNumber?.trim() || null, // optional
         created_by: actorName,
       })
       .select()
