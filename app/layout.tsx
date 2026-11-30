@@ -4,6 +4,7 @@ import { Inter } from "next/font/google"
 import "./globals.css"
 import { AuthProvider } from "@/components/auth-provider"
 import { Toaster } from "@/components/ui/sonner"
+import { UpdateBanner } from "@/components/update-banner"
 
 const inter = Inter({ subsets: ["latin"] })
 
@@ -28,6 +29,7 @@ export default function RootLayout({
           {children}
         </AuthProvider>
         <Toaster />
+        <UpdateBanner />
       </body>
     </html>
   )
