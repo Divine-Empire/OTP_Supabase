@@ -15,6 +15,8 @@ interface StatusTabsProps {
   variant?: "segmented" | "underline";
   label?: string;
   className?: string;
+  /** Smaller padding / text on phones so 4+ tabs fit one row. */
+  compact?: boolean;
 }
 
 /**
@@ -31,6 +33,7 @@ export function StatusTabs({
   variant = "segmented",
   label = "Views",
   className = "",
+  compact = false,
 }: StatusTabsProps) {
   const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
     let next: number | null = null;
@@ -50,7 +53,9 @@ export function StatusTabs({
 
   const containerClass = isUnderline
     ? "flex w-full gap-1 border-b border-border"
-    : "inline-flex h-9 shrink-0 items-stretch gap-0.5 rounded-md border border-input bg-card p-0.5 shadow-xs";
+    : `inline-flex h-9 items-stretch gap-0.5 rounded-md border border-input bg-card p-0.5 shadow-xs ${
+        compact ? "min-w-0 max-w-full overflow-x-auto" : "shrink-0"
+      }`;
 
   return (
     <div role="tablist" aria-label={label} className={`${containerClass} ${className}`}>
@@ -62,7 +67,9 @@ export function StatusTabs({
                 ? "border-primary text-brand-700"
                 : "border-transparent text-muted-foreground hover:text-foreground"
             }`
-          : `inline-flex items-center gap-2 whitespace-nowrap rounded px-3 text-sm font-medium transition-colors ${
+          : `inline-flex items-center whitespace-nowrap rounded font-medium transition-colors ${
+              compact ? "gap-1 px-2 text-xs sm:gap-2 sm:px-3 sm:text-sm" : "gap-2 px-3 text-sm"
+            } ${
               isActive
                 ? "bg-accent text-accent-foreground font-semibold shadow-xs"
                 : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
@@ -81,7 +88,11 @@ export function StatusTabs({
           >
             <span>{tab.label}</span>
             {tab.count !== undefined && (
-              <span className="rounded bg-secondary px-1.5 py-0.5 text-xs font-semibold tabular-nums text-foreground">
+              <span
+                className={`rounded bg-secondary font-semibold tabular-nums text-foreground ${
+                  compact ? "px-1 text-[10px] sm:px-1.5 sm:py-0.5 sm:text-xs" : "px-1.5 py-0.5 text-xs"
+                }`}
+              >
                 {tab.count}
               </span>
             )}

@@ -453,7 +453,8 @@ export function mapCheckInventoryRowToUI(row: any): any {
     // which need a recheck because the quotation itself changed after
     // this order was already (fully) scanned before.
     scanType,
-    status: scanType === "repeat" ? "Repeat" : scanType === "updated" ? "Updated" : "New",
+    // UI label only: the stored scan type stays "repeat" ("Partial" = a re-pack of a partly packed order).
+    status: scanType === "repeat" ? "Partial" : scanType === "updated" ? "Updated" : "New",
 
     // History-only: item names whose live quotation now wants LESS than
     // what's already been processed for this order — see
@@ -482,6 +483,13 @@ export function mapCheckInventoryRowToUI(row: any): any {
       releasedStockAvailable: it.releasedStockAvailable || [],
     })),
     rawItems,
+    // Process form reference: the order's FULL original item list with how much of each is already
+    // packed (all earlier waves) and what is still left. A "new" order has nothing packed yet.
+    orderItemSummary: (order.items || []).map((it: any) => {
+      const ordered = Number(it.quantity) || 0
+      const packed = Number(row.packedByName?.[(it.item_name || "").trim().toLowerCase()]) || 0
+      return { item_name: it.item_name, description: it.description || "", ordered, packed, remaining: Math.max(ordered - packed, 0) }
+    }),
     ...itemFields,
   }
 }

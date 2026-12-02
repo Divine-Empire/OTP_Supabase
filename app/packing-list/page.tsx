@@ -17,7 +17,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu"
-import { Trash2, RefreshCw, Eye, ScanLine, ArrowLeftRight, Bell, Filter } from "lucide-react"
+import { Trash2, RefreshCw, Eye, ScanLine, ArrowLeftRight, Bell, Filter, SlidersHorizontal } from "lucide-react"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useServerHistory } from "@/hooks/use-server-history"
 import { stageDeepLink } from "@/lib/deep-link"
@@ -187,7 +187,7 @@ function clearDraft(orderId: string, username: string) {
 // (stage-1-specific columns like isOrderAcceptable/orderAcceptanceChecklist/
 // remarks and the never-implemented dispatch/delivery columns are dropped;
 // this stage's own outcome columns are added in historyColumns below).
-const pendingColumns = plannedActualFirst([
+const baseColumns = [
   { key: "actions", label: "Actions", searchable: false },
   { key: "status", label: "Status", searchable: true },
   { key: "timestamp", label: "Timestamp", searchable: true },
@@ -212,13 +212,40 @@ const pendingColumns = plannedActualFirst([
   { key: "totalOrderQty", label: "Total Order Qty", searchable: true },
   { key: "amount", label: "Amount", searchable: true },
   { key: "planned", label: "Planned", searchable: true },
-])
+]
+
+// Pending: the order's item / qty list lives inside the Process form now (Original / Packed / Remaining),
+// so the Item List and Total Order Qty columns are only kept on History.
+const PENDING_REMOVED = new Set(["itemList", "totalOrderQty"])
+const pendingColumns = plannedActualFirst(baseColumns.filter((col) => !PENDING_REMOVED.has(col.key)))
+
+// Pending sub-tabs, by the (stored) scan type. "repeat" is shown to users as "Partial".
+const PENDING_TABS = [
+  { id: "new", label: "New", scanType: "new" },
+  { id: "partial", label: "Partial", scanType: "repeat" },
+  { id: "updated", label: "Updated", scanType: "updated" },
+] as const
+const isPendingTab = (tab: string) => tab !== "history"
+
+// Column visibility + the mobile controls toggle are remembered per user in this browser's localStorage.
+const colsKey = (user: string, tab: "pending" | "history") => `otp-packing-list-cols:${user}:${tab}`
+const CONTROLS_KEY = "otp-packing-list-controls-open"
+function loadSavedCols(user: string, tab: "pending" | "history", defaults: Record<string, boolean>) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(colsKey(user, tab)) || "null")
+    if (!saved || typeof saved !== "object") return defaults
+    // Columns added later (or removed) fall back to their default instead of breaking the saved set.
+    return Object.fromEntries(Object.keys(defaults).map((k) => [k, typeof saved[k] === "boolean" ? saved[k] : defaults[k]]))
+  } catch {
+    return defaults
+  }
+}
 
 // Column definitions for History tab — base columns + this stage's own outcome
 const historyColumns = plannedActualFirst([
   { key: "historyEdit", label: "Edit", searchable: false },
   { key: "preInvoiceStatus", label: "Pre-Invoice", searchable: false },
-  ...pendingColumns
+  ...baseColumns
     .filter((col) => col.key !== "actions")
     .flatMap((col) => (col.key === "itemList" ? [col, { key: "itemsPacked", label: "Items Packed", searchable: false }] : [col])),
   { key: "availabilityStatus", label: "Availability Status", searchable: true },
@@ -296,7 +323,13 @@ export default function CheckInventoryPage() {
     [packedDialogOrder]
   )
   const [searchTerm, setSearchTerm] = useState(() => stageDeepLink().q)
-  const [currentTab, setCurrentTab] = useState(() => stageDeepLink().tab || "pending")
+  // "new" | "partial" | "updated" (the pending kinds) | "history". Old ?tab=pending links open New.
+  const [currentTab, setCurrentTab] = useState<string>(() => {
+    const t = stageDeepLink().tab
+    return t === "history" ? "history" : "new"
+  })
+  // Phones: the toolbar (search / filters / edits / refresh / columns) can be folded away for more room.
+  const [controlsOpen, setControlsOpen] = useState(false)
   const [selectedColumn] = useState("all")
   const [availabilityFilter, setAvailabilityFilter] = useState<string>("all")
   // History: show only waves not yet processed downstream (still editable)
@@ -323,6 +356,37 @@ export default function CheckInventoryPage() {
   )
 
   const { user: currentUser } = useAuth()
+
+  // Restore this user's saved column choice (per tab) and the toolbar toggle; save on every change after that.
+  const colsUser = currentUser?.username || "shared"
+  const [colsLoadedFor, setColsLoadedFor] = useState<string | null>(null)
+  useEffect(() => {
+    setVisiblePendingColumns(
+      loadSavedCols(colsUser, "pending", pendingColumns.reduce((acc, col) => ({ ...acc, [col.key]: !DEFAULT_HIDDEN_COLUMNS.has(col.key) }), {}))
+    )
+    setVisibleHistoryColumns(
+      loadSavedCols(colsUser, "history", historyColumns.reduce((acc, col) => ({ ...acc, [col.key]: !DEFAULT_HIDDEN_COLUMNS.has(col.key) }), {}))
+    )
+    try {
+      setControlsOpen(localStorage.getItem(CONTROLS_KEY) === "1")
+    } catch {}
+    setColsLoadedFor(colsUser)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [colsUser])
+  useEffect(() => {
+    if (colsLoadedFor !== colsUser) return
+    try {
+      localStorage.setItem(colsKey(colsUser, "pending"), JSON.stringify(visiblePendingColumns))
+      localStorage.setItem(colsKey(colsUser, "history"), JSON.stringify(visibleHistoryColumns))
+    } catch {}
+  }, [visiblePendingColumns, visibleHistoryColumns, colsLoadedFor, colsUser])
+  const toggleControls = () =>
+    setControlsOpen((open) => {
+      try {
+        localStorage.setItem(CONTROLS_KEY, open ? "0" : "1")
+      } catch {}
+      return !open
+    })
 
   // History: one server page per request (search / CRM / access rules run in SQL).
   const history = useServerHistory({
@@ -422,7 +486,15 @@ export default function CheckInventoryPage() {
   }, [orders, searchTerm, selectedColumn, currentUser, crmNameFilter])
 
   // Filter orders based on status (pre-filtered by fetchOrders)
-  const pendingOrders = filteredOrders;
+  // Each pending sub-tab shows one kind of wave: New / Partial (stored as "repeat") / Updated.
+  const pendingCounts = useMemo(
+    () => Object.fromEntries(PENDING_TABS.map((t) => [t.id, filteredOrders.filter((o) => o.scanType === t.scanType).length])) as Record<string, number>,
+    [filteredOrders]
+  )
+  const pendingOrders = useMemo(() => {
+    const tab = PENDING_TABS.find((t) => t.id === currentTab)
+    return tab ? filteredOrders.filter((o) => o.scanType === tab.scanType) : filteredOrders
+  }, [filteredOrders, currentTab])
 
   const crmNameOptions = useMemo(
     () => Array.from(new Set([...crmNameOptionsFrom(filterByAccess(orders, currentUser)), ...(history.facets.crmName || [])])).sort(),
@@ -445,8 +517,8 @@ export default function CheckInventoryPage() {
   const historyPageRows = processedOrders
 
   const activeColumns = useMemo(() => {
-    const cols = currentTab === "pending" ? pendingColumns : historyColumns
-    const visibleMap = currentTab === "pending" ? visiblePendingColumns : visibleHistoryColumns
+    const cols = isPendingTab(currentTab) ? pendingColumns : historyColumns
+    const visibleMap = isPendingTab(currentTab) ? visiblePendingColumns : visibleHistoryColumns
     return cols.filter((col) => visibleMap[col.key])
   }, [currentTab, visiblePendingColumns, visibleHistoryColumns])
 
@@ -460,10 +532,10 @@ export default function CheckInventoryPage() {
 
   const tabs = useMemo(
     () => [
-      { id: "pending", label: "Pending", count: pendingOrders.length },
+      ...PENDING_TABS.map((t) => ({ id: t.id as string, label: t.label, count: pendingCounts[t.id] })),
       { id: "history", label: "History", count: processedTotal },
     ],
-    [pendingOrders.length, processedTotal]
+    [pendingCounts, processedTotal]
   )
 
   const activeChips = useMemo(() => {
@@ -606,6 +678,11 @@ export default function CheckInventoryPage() {
       [columnKey]: !prev[columnKey],
     }))
   }
+
+  const defaultCols = (cols: { key: string }[]) =>
+    cols.reduce((acc, col) => ({ ...acc, [col.key]: !DEFAULT_HIDDEN_COLUMNS.has(col.key) }), {} as Record<string, boolean>)
+  const resetColumns = () =>
+    isPendingTab(currentTab) ? setVisiblePendingColumns(defaultCols(pendingColumns)) : setVisibleHistoryColumns(defaultCols(historyColumns))
 
   const showAllPendingColumns = () => {
     setVisiblePendingColumns(pendingColumns.reduce((acc, col) => ({ ...acc, [col.key]: true }), {}))
@@ -1159,7 +1236,7 @@ export default function CheckInventoryPage() {
         )
       case "status":
         return (
-          <Badge variant={value === "Updated" ? "destructive" : value === "Repeat" ? "secondary" : "default"}>
+          <Badge variant={value === "Updated" ? "destructive" : value === "Partial" ? "secondary" : "default"}>
             {value || "New"}
           </Badge>
         )
@@ -1203,6 +1280,27 @@ export default function CheckInventoryPage() {
     }
   }
 
+  // Free stock (IMS) for one reference-table item; "compact" is the phone card's single number.
+  const renderFreeStock = (it: { item_name: string; remaining?: number; ordered?: number }, mode: "full" | "compact") => {
+    if (stockLoading) return <span className="text-xs text-muted-foreground">…</span>
+    const row = stockInfo?.available ? stockInfo.byName[itemMatchKey(it.item_name)] : undefined
+    if (!row || row.availableQty === null) return <span className="text-xs font-normal text-muted-foreground">{mode === "compact" ? "?" : "unknown"}</span>
+    if (mode === "compact") return <>{row.availableQty}</>
+    const need = Number(it.remaining ?? it.ordered) || 0
+    const enough = row.availableQty >= need
+    return (
+      <div>
+        <Badge variant={enough ? "default" : row.availableQty > 0 ? "secondary" : "destructive"}>{row.availableQty}</Badge>
+        {row.serials[0] && (
+          <p className="text-[11px] text-muted-foreground mt-1 whitespace-nowrap">
+            oldest: {row.serials[0].serialNo}
+            {row.serials[0].inDate ? ` (${row.serials[0].inDate})` : ""}
+          </p>
+        )}
+      </div>
+    )
+  }
+
   if (loading) {
     return (
       <MainLayout>
@@ -1241,7 +1339,22 @@ export default function CheckInventoryPage() {
             activeTab={currentTab}
             onChange={handleTabChange}
             variant="segmented"
+            compact
           />
+          {/* Phones only: folds the toolbar below away to leave more room for the list. */}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={toggleControls}
+            aria-expanded={controlsOpen}
+            aria-label={controlsOpen ? "Hide controls" : "Show controls"}
+            title={controlsOpen ? "Hide controls" : "Show controls"}
+            className={`h-9 w-9 shrink-0 p-0 md:hidden ${controlsOpen ? "bg-accent" : "bg-card"}`}
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+          </Button>
+          <div className={`${controlsOpen ? "flex" : "hidden"} w-full flex-wrap items-center gap-2 md:contents`}>
           <FilterSearch
             value={searchTerm}
             onChange={setSearchTerm}
@@ -1348,12 +1461,14 @@ export default function CheckInventoryPage() {
           </Button>
 
           <ColumnSelector
-            options={currentTab === "pending" ? pendingColumns : historyColumns}
-            visible={currentTab === "pending" ? visiblePendingColumns : visibleHistoryColumns}
-            onToggle={currentTab === "pending" ? togglePendingColumn : toggleHistoryColumn}
-            onSelectAll={currentTab === "pending" ? showAllPendingColumns : showAllHistoryColumns}
-            onHideAll={currentTab === "pending" ? hideAllPendingColumns : hideAllHistoryColumns}
+            options={isPendingTab(currentTab) ? pendingColumns : historyColumns}
+            visible={isPendingTab(currentTab) ? visiblePendingColumns : visibleHistoryColumns}
+            onToggle={isPendingTab(currentTab) ? togglePendingColumn : toggleHistoryColumn}
+            onSelectAll={isPendingTab(currentTab) ? showAllPendingColumns : showAllHistoryColumns}
+            onHideAll={isPendingTab(currentTab) ? hideAllPendingColumns : hideAllHistoryColumns}
+            onReset={resetColumns}
           />
+          </div>
         </div>
 
         <FilterChips chips={activeChips} onClearAll={handleClearAllFilters} className="-mt-1" />
@@ -1366,23 +1481,23 @@ export default function CheckInventoryPage() {
               label: col.label,
               minWidth: getColumnMinWidth(col.key),
             }))}
-            data={currentTab === "pending" ? pendingOrders : historyPageRows}
+            data={isPendingTab(currentTab) ? pendingOrders : historyPageRows}
             keyExtractor={(order, idx) => order.inventoryId || `${order.orderId}-${order.scanType ?? ""}-${idx}`}
             loading={currentTab === "history" ? processedLoading : false}
             emptyTitle={
               searchTerm
                 ? "No orders match your search criteria"
-                : currentTab === "pending"
+                : isPendingTab(currentTab)
                 ? "No pending orders found"
                 : "No processed orders found"
             }
             emptyDescription={
               searchTerm ? "Try adjusting your search terms or clearing CRM filters." : undefined
             }
-            simpleFooter={currentTab === "pending"}
+            simpleFooter={isPendingTab(currentTab)}
             currentPage={historyPage}
             itemsPerPage={historyPageSize}
-            totalResults={currentTab === "pending" ? undefined : processedTotal}
+            totalResults={isPendingTab(currentTab) ? undefined : processedTotal}
             totalPages={historyTotalPages}
             onPageChange={setHistoryPage}
             onItemsPerPageChange={(n) => { setHistoryPageSize(n); setHistoryPage(1) }}
@@ -1410,8 +1525,8 @@ export default function CheckInventoryPage() {
             )}
             renderCard={(order) => (
               <MobileRecordCard
-                columns={currentTab === "pending" ? pendingColumns : historyColumns}
-                visibleColumns={currentTab === "pending" ? visiblePendingColumns : visibleHistoryColumns}
+                columns={isPendingTab(currentTab) ? pendingColumns : historyColumns}
+                visibleColumns={isPendingTab(currentTab) ? visiblePendingColumns : visibleHistoryColumns}
                 record={order}
                 renderCellContent={renderCellContent}
                 previewCount={6}
@@ -1423,7 +1538,8 @@ export default function CheckInventoryPage() {
 
         {/* Process Dialog — Scan -> Compare -> Preview/Edit -> Submit */}
         <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-          <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+          {/* Fits the phone screen: never wider than the viewport, no sideways scroll (which made the page zoom out of view). */}
+          <DialogContent className="w-[calc(100vw-1rem)] max-w-2xl max-h-[92dvh] overflow-y-auto overflow-x-hidden p-4 sm:p-6 [&>*]:min-w-0">
             <DialogHeader>
               <DialogTitle>{dialogStep === "scan" ? "Scan Items" : "Review & Confirm"}</DialogTitle>
               <DialogDescription>
@@ -1434,7 +1550,7 @@ export default function CheckInventoryPage() {
             </DialogHeader>
 
             <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4">
                 <div className="space-y-2">
                   <Label htmlFor="orderNo">Order No.</Label>
                   <Input id="orderNo" value={selectedOrder?.orderNo || ""} disabled />
@@ -1450,63 +1566,75 @@ export default function CheckInventoryPage() {
                   <div className="space-y-2">
                     <Label>
                       {selectedOrder?.scanType === "repeat"
-                        ? "Outstanding Shortage Items (reference — what to recheck in the warehouse)"
+                        ? "Order Items — original qty, packed so far, remaining (recheck the Remaining ones in the warehouse)"
                         : selectedOrder?.scanType === "updated"
-                          ? "Quotation Changed — New/Increased Items (reference — recheck just these)"
+                          ? "Order Items — quotation changed; recheck the items with Remaining qty"
                           : "Order Items (reference — what to pull from the warehouse)"}
                     </Label>
-                    <div className="border rounded-md overflow-hidden">
-                      <Table>
-                        <TableHeader className="bg-muted/50">
-                          <TableRow>
-                            <TableHead className="font-semibold">Item Name</TableHead>
-                            <TableHead className="font-semibold text-right">Ordered Qty</TableHead>
-                            <TableHead className="font-semibold text-right whitespace-nowrap">
-                              {stockInfo?.location ? `Free in ${stockInfo.location}` : "Free stock"}
-                            </TableHead>
-                            <TableHead className="font-semibold">Description</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {(selectedOrder?.rawItems || []).map((it: any, idx: number) => (
-                            <TableRow key={idx}>
-                              <TableCell>{it.item_name}</TableCell>
-                              <TableCell className="text-right">{it.quantity}</TableCell>
-                              <TableCell className="text-right">
-                                {stockLoading ? (
-                                  <span className="text-xs text-muted-foreground">…</span>
-                                ) : (() => {
-                                    const row = stockInfo?.available ? stockInfo.byName[itemMatchKey(it.item_name)] : undefined
-                                    if (!row || row.availableQty === null) {
-                                      return <span className="text-xs text-muted-foreground">unknown</span>
-                                    }
-                                    const enough = row.availableQty >= (Number(it.quantity) || 0)
-                                    return (
-                                      <div>
-                                        <Badge variant={enough ? "default" : row.availableQty > 0 ? "secondary" : "destructive"}>{row.availableQty}</Badge>
-                                        {row.serials[0] && (
-                                          <p className="text-[11px] text-muted-foreground mt-1 whitespace-nowrap">
-                                            oldest: {row.serials[0].serialNo}
-                                            {row.serials[0].inDate ? ` (${row.serials[0].inDate})` : ""}
-                                          </p>
-                                        )}
-                                      </div>
-                                    )
-                                  })()}
-                              </TableCell>
-                              <TableCell className="text-sm text-muted-foreground whitespace-pre-wrap">{it.description || ""}</TableCell>
-                            </TableRow>
-                          ))}
-                          {(selectedOrder?.rawItems || []).length === 0 && (
-                            <TableRow>
-                              <TableCell colSpan={4} className="text-center text-muted-foreground">
-                                No items on this order
-                              </TableCell>
-                            </TableRow>
-                          )}
-                        </TableBody>
-                      </Table>
-                    </div>
+                    {(() => {
+                      const summary: any[] = selectedOrder?.orderItemSummary || []
+                      const freeLabel = stockInfo?.location ? `Free in ${stockInfo.location}` : "Free stock"
+                      if (summary.length === 0) {
+                        return <p className="rounded-md border p-3 text-center text-sm text-muted-foreground">No items on this order</p>
+                      }
+                      return (
+                        <>
+                          {/* Phones: one compact card per item (no sideways scrolling). */}
+                          <div className="divide-y rounded-md border md:hidden">
+                            {summary.map((it, idx) => (
+                              <div key={idx} className="space-y-1.5 p-2.5">
+                                <p className="break-words text-sm font-medium">{it.item_name}</p>
+                                {it.description && <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">{it.description}</p>}
+                                <div className="grid grid-cols-4 gap-1.5 text-center">
+                                  <div className="rounded bg-muted/50 px-1 py-1">
+                                    <p className="text-[10px] leading-tight text-muted-foreground">Original</p>
+                                    <p className="text-sm font-semibold">{it.ordered}</p>
+                                  </div>
+                                  <div className="rounded bg-muted/50 px-1 py-1">
+                                    <p className="text-[10px] leading-tight text-muted-foreground">Packed</p>
+                                    <p className="text-sm font-semibold">{it.packed}</p>
+                                  </div>
+                                  <div className={`rounded px-1 py-1 ${it.remaining > 0 ? "bg-amber-100 text-amber-900" : "bg-emerald-100 text-emerald-900"}`}>
+                                    <p className="text-[10px] leading-tight opacity-80">Remaining</p>
+                                    <p className="text-sm font-semibold">{it.remaining}</p>
+                                  </div>
+                                  <div className="rounded bg-muted/50 px-1 py-1">
+                                    <p className="text-[10px] leading-tight text-muted-foreground">Free</p>
+                                    <div className="text-sm font-semibold">{renderFreeStock(it, "compact")}</div>
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                          <div className="hidden overflow-hidden rounded-md border md:block">
+                            <Table>
+                              <TableHeader className="bg-muted/50">
+                                <TableRow>
+                                  <TableHead className="font-semibold">Item Name</TableHead>
+                                  <TableHead className="text-right font-semibold">Original Ordered</TableHead>
+                                  <TableHead className="text-right font-semibold">Already Packed</TableHead>
+                                  <TableHead className="text-right font-semibold">Remaining</TableHead>
+                                  <TableHead className="whitespace-nowrap text-right font-semibold">{freeLabel}</TableHead>
+                                  <TableHead className="font-semibold">Description</TableHead>
+                                </TableRow>
+                              </TableHeader>
+                              <TableBody>
+                                {summary.map((it, idx) => (
+                                  <TableRow key={idx}>
+                                    <TableCell className="whitespace-normal">{it.item_name}</TableCell>
+                                    <TableCell className="text-right">{it.ordered}</TableCell>
+                                    <TableCell className="text-right">{it.packed}</TableCell>
+                                    <TableCell className={`text-right font-semibold ${it.remaining > 0 ? "text-amber-700" : "text-emerald-700"}`}>{it.remaining}</TableCell>
+                                    <TableCell className="text-right">{renderFreeStock(it, "full")}</TableCell>
+                                    <TableCell className="whitespace-pre-wrap text-sm text-muted-foreground">{it.description || ""}</TableCell>
+                                  </TableRow>
+                                ))}
+                              </TableBody>
+                            </Table>
+                          </div>
+                        </>
+                      )
+                    })()}
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -1824,7 +1952,7 @@ export default function CheckInventoryPage() {
                     </Badge>
                   </div>
 
-                  <div className="border rounded-lg overflow-hidden">
+                  <div className="border rounded-lg overflow-x-auto">
                     <Table>
                       <TableHeader>
                         <TableRow>
@@ -1986,7 +2114,7 @@ export default function CheckInventoryPage() {
 
         {/* History Edit Dialog */}
         <Dialog open={!!editWave} onOpenChange={(open) => !open && setEditWave(null)}>
-          <DialogContent className="max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
+          <DialogContent className="w-[calc(100vw-1rem)] max-w-2xl max-h-[85dvh] flex flex-col overflow-hidden p-4 sm:p-6">
             <DialogHeader>
               <DialogTitle>Edit Packing List — {editWave?.orderNo}</DialogTitle>
               <DialogDescription>
@@ -2053,10 +2181,10 @@ export default function CheckInventoryPage() {
 
         {/* Notification detail — what changed in that History edit */}
         <Dialog open={!!openNotification} onOpenChange={(open) => !open && setOpenNotification(null)}>
-          <DialogContent className="max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
+          <DialogContent className="w-[calc(100vw-1rem)] max-w-2xl max-h-[85dvh] flex flex-col overflow-hidden p-4 sm:p-6">
             <DialogHeader>
-              <DialogTitle>{openNotification?.order_no} — Packing List changes</DialogTitle>
-              <DialogDescription>
+              <DialogTitle className="pr-6 text-base sm:text-lg">{openNotification?.order_no} — Packing List changes</DialogTitle>
+              <DialogDescription className="text-xs sm:text-sm">
                 {openNotification?.crm_name ? `CRM: ${openNotification.crm_name} · ` : ""}
                 Edited by {openNotification?.created_by || "—"} ·{" "}
                 {openNotification ? new Date(openNotification.created_at).toLocaleString() : ""}
@@ -2066,38 +2194,19 @@ export default function CheckInventoryPage() {
               <Table>
                 <TableHeader className="sticky top-0 bg-background z-10">
                   <TableRow>
-                    <TableHead>Item</TableHead>
-                    <TableHead className="text-right">Ordered</TableHead>
-                    <TableHead className="text-right">Packed</TableHead>
-                    <TableHead className="text-right">Shortage</TableHead>
+                    <TableHead className="h-9 px-2 text-xs sm:px-4 sm:text-sm">Item</TableHead>
+                    <TableHead className="h-9 w-14 px-1.5 text-right text-[11px] leading-tight whitespace-normal sm:w-auto sm:px-4 sm:text-sm sm:whitespace-nowrap">Prev. Packed</TableHead>
+                    <TableHead className="h-9 w-14 px-1.5 text-right text-[11px] leading-tight whitespace-normal sm:w-auto sm:px-4 sm:text-sm sm:whitespace-nowrap">Curr. Packed</TableHead>
+                    <TableHead className="h-9 w-14 px-1.5 text-right text-[11px] leading-tight whitespace-normal sm:w-auto sm:px-4 sm:text-sm sm:whitespace-nowrap">Net Shortage</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {(openNotification?.changes || []).map((c: any) => (
                     <TableRow key={c.item_name}>
-                      <TableCell className="whitespace-normal">{c.item_name}</TableCell>
-                      {(["ordered", "scanned", "shortage"] as const).map((f) => {
-                        const before = c[`${f}_before`]
-                        const after = c[`${f}_after`]
-                        const diff = after - before
-                        // Less shortage is good news, unlike less ordered/packed.
-                        const good = f === "shortage" ? diff < 0 : diff > 0
-                        return (
-                          <TableCell key={f} className="text-right whitespace-nowrap">
-                            {diff === 0 ? (
-                              after
-                            ) : (
-                              <>
-                                {before} → <span className="font-semibold">{after}</span>{" "}
-                                <span className={good ? "text-success" : "text-destructive"}>
-                                  ({diff > 0 ? "+" : ""}
-                                  {diff})
-                                </span>
-                              </>
-                            )}
-                          </TableCell>
-                        )
-                      })}
+                      <TableCell className="whitespace-normal break-words px-2 py-2 text-xs sm:px-4 sm:text-sm">{c.item_name}</TableCell>
+                      <TableCell className="px-1.5 py-2 text-right text-xs sm:px-4 sm:text-sm">{c.scanned_before}</TableCell>
+                      <TableCell className="px-1.5 py-2 text-right text-xs font-semibold sm:px-4 sm:text-sm">{c.scanned_after}</TableCell>
+                      <TableCell className="px-1.5 py-2 text-right text-xs font-semibold sm:px-4 sm:text-sm">{c.shortage_after}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

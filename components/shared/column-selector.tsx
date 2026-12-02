@@ -23,6 +23,7 @@ interface ColumnSelectorProps {
   onToggle: (key: string) => void;
   onSelectAll: () => void;
   onHideAll?: () => void;
+  onReset?: () => void;
   align?: "start" | "end" | "center";
   className?: string;
 }
@@ -37,6 +38,7 @@ export function ColumnSelector({
   onToggle,
   onSelectAll,
   onHideAll,
+  onReset,
   align = "end",
   className = "",
 }: ColumnSelectorProps) {
@@ -81,6 +83,17 @@ export function ColumnSelector({
               className="h-7 flex-1 text-xs text-muted-foreground hover:bg-accent"
             >
               Hide All
+            </Button>
+          )}
+          {onReset && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={onReset}
+              className="h-7 flex-1 text-xs text-muted-foreground hover:bg-accent"
+            >
+              Reset
             </Button>
           )}
         </div>
