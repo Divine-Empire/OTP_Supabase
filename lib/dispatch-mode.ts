@@ -65,7 +65,8 @@ export type SectionKey =
   | "direct_dispatch"
   | "customer_pickup"
 
-const LEGACY_RECEIVING_MODES = new Set(["by hand maniquip store", "by hand-warehouse"])
+// "by hand" is the single current option; the two older spellings are still stored on existing orders.
+const LEGACY_RECEIVING_MODES = new Set(["by hand", "by hand maniquip store", "by hand-warehouse"])
 
 const MODE_TO_SECTION: Record<string, SectionKey> = {
   "local vehicle": "local_vehicle",

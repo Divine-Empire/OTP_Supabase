@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { RefreshCw, Eye } from "lucide-react"
+import { RefreshCw, Eye, X } from "lucide-react"
 import { useStageList } from "@/hooks/use-stage-list"
 import { useAuth } from "@/components/auth-provider"
 import { mapPackagingTransportPendingRowToUI, mapPackagingTransportHistoryRowToUI } from "@/lib/otp-utils"
@@ -19,6 +19,88 @@ import { MobileRecordCard } from "@/components/mobile-record-card"
 import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge } from "@/components/shared"
 import { toast } from "sonner"
 import { plannedActualFirst } from "@/lib/stage-columns"
+
+// One photo field: already-saved photos and newly picked files both show as thumbnails with an X to
+// remove them. Picking more files adds to the list (the input is reset so the same file can be re-added).
+// Removing a saved photo only drops its link from this order; it takes effect when the photos / form are saved.
+function NewPhotoThumb({ file, label, onRemove }: { file: File; label: string; onRemove: () => void }) {
+  const [src, setSrc] = useState("")
+  useEffect(() => {
+    const url = URL.createObjectURL(file)
+    setSrc(url)
+    return () => URL.revokeObjectURL(url)
+  }, [file])
+  return <PhotoThumb src={src} alt={label} onRemove={onRemove} isNew />
+}
+
+function PhotoThumb({ src, alt, onRemove, isNew }: { src: string; alt: string; onRemove: () => void; isNew?: boolean }) {
+  return (
+    <div className="relative h-16 w-16">
+      <a
+        href={isNew ? undefined : src}
+        target="_blank"
+        rel="noopener noreferrer"
+        className={`block h-full w-full overflow-hidden rounded-lg border bg-card ${isNew ? "border-primary/60" : "border-border"}`}
+      >
+        {src && <img src={src} alt={alt} className="h-full w-full object-cover" />}
+      </a>
+      <button
+        type="button"
+        onClick={onRemove}
+        aria-label={`Remove ${alt}`}
+        title="Remove"
+        className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-destructive text-destructive-foreground shadow"
+      >
+        <X className="h-3 w-3" />
+      </button>
+    </div>
+  )
+}
+
+function PhotoField({
+  id,
+  label,
+  existingUrls,
+  onRemoveExisting,
+  files,
+  onAddFiles,
+  onRemoveFile,
+}: {
+  id: string
+  label: React.ReactNode
+  existingUrls: string[]
+  onRemoveExisting: (index: number) => void
+  files: File[]
+  onAddFiles: (files: File[]) => void
+  onRemoveFile: (index: number) => void
+}) {
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={id}>{label}</Label>
+      {(existingUrls.length > 0 || files.length > 0) && (
+        <div className="flex flex-wrap gap-2 pb-1 pt-1.5">
+          {existingUrls.map((url, idx) => (
+            <PhotoThumb key={`e-${url}`} src={url} alt={`Photo ${idx + 1}`} onRemove={() => onRemoveExisting(idx)} />
+          ))}
+          {files.map((file, idx) => (
+            <NewPhotoThumb key={`n-${idx}-${file.name}-${file.size}`} file={file} label={file.name} onRemove={() => onRemoveFile(idx)} />
+          ))}
+        </div>
+      )}
+      <Input
+        id={id}
+        type="file"
+        accept="image/*"
+        multiple
+        onChange={(e) => {
+          onAddFiles(Array.from(e.target.files || []))
+          e.target.value = ""
+        }}
+      />
+      {files.length > 0 && <p className="text-xs text-muted-foreground">{files.length} new file(s) selected (not saved yet)</p>}
+    </div>
+  )
+}
 
 // Column definitions for Pending tab
 const pendingColumns = plannedActualFirst([
@@ -229,7 +311,10 @@ export default function PackagingTransportPage() {
     // Select actually shows it as selected instead of silently falling
     // back to the placeholder.
     const rawMode = (order.draftTransportMode || order.transportMode || "").trim()
-    const matchedMode = transportModeOptions.find((opt) => opt.toLowerCase() === rawMode.toLowerCase())
+    // Both older "By Hand ..." spellings now show as the single "By Hand" option.
+    const lowerMode = rawMode.toLowerCase()
+    const modeKey = lowerMode.startsWith("by hand") ? "by hand" : lowerMode
+    const matchedMode = transportModeOptions.find((opt) => opt.toLowerCase() === modeKey)
     setTransportMode(matchedMode || rawMode)
     setReceivingCopyFile(null)
     // Drafts normally only hold photos, but an order sent back from the
@@ -690,66 +775,24 @@ export default function PackagingTransportPage() {
                     </Badge>
                   )}
                 </div>
-                <div className="space-y-2">
-                  <Label htmlFor="beforePhoto">
-                    Before Photo (Packing) <span className="text-destructive font-bold">*</span>
-                  </Label>
-                  {existingBeforePhotoUrls.length > 0 && (
-                    <div className="flex flex-wrap gap-2 pb-1">
-                      {existingBeforePhotoUrls.map((url, idx) => (
-                        <a
-                          key={idx}
-                          href={url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="block h-16 w-16 overflow-hidden rounded-lg border border-border bg-card"
-                        >
-                          <img src={url} alt={`Before ${idx + 1}`} className="h-full w-full object-cover" />
-                        </a>
-                      ))}
-                    </div>
-                  )}
-                  <Input
-                    id="beforePhoto"
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    onChange={(e) => setBeforePhotoFiles(Array.from(e.target.files || []))}
-                  />
-                  {beforePhotoFiles.length > 0 && (
-                    <p className="text-xs text-muted-foreground">{beforePhotoFiles.length} new file(s) selected</p>
-                  )}
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="afterPhoto">
-                    After Photo (Final Package)
-                  </Label>
-                  {existingAfterPhotoUrls.length > 0 && (
-                    <div className="flex flex-wrap gap-2 pb-1">
-                      {existingAfterPhotoUrls.map((url, idx) => (
-                        <a
-                          key={idx}
-                          href={url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="block h-16 w-16 overflow-hidden rounded-lg border border-border bg-card"
-                        >
-                          <img src={url} alt={`After ${idx + 1}`} className="h-full w-full object-cover" />
-                        </a>
-                      ))}
-                    </div>
-                  )}
-                  <Input
-                    id="afterPhoto"
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    onChange={(e) => setAfterPhotoFiles(Array.from(e.target.files || []))}
-                  />
-                  {afterPhotoFiles.length > 0 && (
-                    <p className="text-xs text-muted-foreground">{afterPhotoFiles.length} new file(s) selected</p>
-                  )}
-                </div>
+                <PhotoField
+                  id="beforePhoto"
+                  label={<>Before Photo (Packing) <span className="text-destructive font-bold">*</span></>}
+                  existingUrls={existingBeforePhotoUrls}
+                  onRemoveExisting={(i) => setExistingBeforePhotoUrls((prev) => prev.filter((_, idx) => idx !== i))}
+                  files={beforePhotoFiles}
+                  onAddFiles={(added) => setBeforePhotoFiles((prev) => [...prev, ...added])}
+                  onRemoveFile={(i) => setBeforePhotoFiles((prev) => prev.filter((_, idx) => idx !== i))}
+                />
+                <PhotoField
+                  id="afterPhoto"
+                  label="After Photo (Final Package)"
+                  existingUrls={existingAfterPhotoUrls}
+                  onRemoveExisting={(i) => setExistingAfterPhotoUrls((prev) => prev.filter((_, idx) => idx !== i))}
+                  files={afterPhotoFiles}
+                  onAddFiles={(added) => setAfterPhotoFiles((prev) => [...prev, ...added])}
+                  onRemoveFile={(i) => setAfterPhotoFiles((prev) => prev.filter((_, idx) => idx !== i))}
+                />
                 <div className="flex justify-end">
                   <Button type="button" variant="outline" size="sm" onClick={handleSavePhotos} disabled={isSavingPhotos || isSubmitting}>
                     {isSavingPhotos ? (

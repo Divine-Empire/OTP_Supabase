@@ -474,7 +474,12 @@ export default function CheckInventoryPage() {
           const searchableFields = pendingColumns
             .filter((col) => col.searchable)
             .map((col) => String(order[col.key] || "").toLowerCase())
-          return searchableFields.some((field) => field.includes(searchTerm.toLowerCase()))
+          // Also matches any item on the order's own item list.
+          const term = searchTerm.toLowerCase()
+          return (
+            searchableFields.some((field) => field.includes(term)) ||
+            ((order.orderItemSummary || []) as { item_name?: string }[]).some((it) => String(it.item_name || "").toLowerCase().includes(term))
+          )
         } else {
           const fieldValue = String(order[selectedColumn] || "").toLowerCase()
           return fieldValue.includes(searchTerm.toLowerCase())
@@ -1358,7 +1363,7 @@ export default function CheckInventoryPage() {
           <FilterSearch
             value={searchTerm}
             onChange={setSearchTerm}
-            placeholder="Search order no, company, contact, quotation..."
+            placeholder="Search order, company, item, contact..."
             className="min-w-[220px] flex-1"
           />
           {/* CRM Name, Status and "not yet processed in Pre-Invoice" live in one Filters popover, so the tabs,
