@@ -217,7 +217,43 @@ const baseColumns = [
 // Pending: the order's item / qty list lives inside the Process form now (Original / Packed / Remaining),
 // so the Item List and Total Order Qty columns are only kept on History.
 const PENDING_REMOVED = new Set(["itemList", "totalOrderQty"])
-const pendingColumns = plannedActualFirst(baseColumns.filter((col) => !PENDING_REMOVED.has(col.key)))
+
+// Long text (addresses, remarks) is clipped with "…"; tap/click toggles the full text. Hover tooltips
+// don't exist on phones, so the tap is the way to read it there (the hover title still works on desktop).
+function ExpandableText({ value }: { value: any }) {
+  const [open, setOpen] = useState(false)
+  if (value === null || value === undefined || value === "") return <>{value}</>
+  const text = typeof value === "string" ? value : undefined
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      title={text ? `${text}\n(click to ${open ? "collapse" : "expand"})` : undefined}
+      onClick={() => setOpen((o) => !o)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault()
+          setOpen((o) => !o)
+        }
+      }}
+      className={`cursor-pointer ${open ? "max-w-full whitespace-normal break-words" : "max-w-full truncate md:max-w-[200px]"} ${
+        open ? "md:max-w-[320px]" : ""
+      }`}
+    >
+      {value}
+    </div>
+  )
+}
+
+// Columns visible by default (desktop + mobile), in display order; everything else starts hidden and is
+// listed after them. The action columns (Process / Edit) always stay visible so rows remain usable.
+const DEFAULT_VISIBLE_ORDER = ["actions", "historyEdit", "planned", "orderNo", "quotationNo", "companyName", "shippingAddress", "quotationCopy"]
+const DEFAULT_VISIBLE_COLUMNS = new Set(DEFAULT_VISIBLE_ORDER)
+function visibleFirst<T extends { key: string }>(cols: T[]): T[] {
+  const shown = DEFAULT_VISIBLE_ORDER.map((k) => cols.find((c) => c.key === k)).filter((c): c is T => !!c)
+  return [...shown, ...cols.filter((c) => !DEFAULT_VISIBLE_COLUMNS.has(c.key))]
+}
+const pendingColumns = visibleFirst(plannedActualFirst(baseColumns.filter((col) => !PENDING_REMOVED.has(col.key))))
 
 // Pending sub-tabs, by the (stored) scan type. "repeat" is shown to users as "Partial".
 const PENDING_TABS = [
@@ -228,7 +264,7 @@ const PENDING_TABS = [
 const isPendingTab = (tab: string) => tab !== "history"
 
 // Column visibility + the mobile controls toggle are remembered per user in this browser's localStorage.
-const colsKey = (user: string, tab: "pending" | "history") => `otp-packing-list-cols:${user}:${tab}`
+const colsKey = (user: string, tab: "pending" | "history") => `otp-packing-list-cols-v2:${user}:${tab}`
 const CONTROLS_KEY = "otp-packing-list-controls-open"
 function loadSavedCols(user: string, tab: "pending" | "history", defaults: Record<string, boolean>) {
   try {
@@ -242,7 +278,7 @@ function loadSavedCols(user: string, tab: "pending" | "history", defaults: Recor
 }
 
 // Column definitions for History tab — base columns + this stage's own outcome
-const historyColumns = plannedActualFirst([
+const historyColumns = visibleFirst(plannedActualFirst([
   { key: "historyEdit", label: "Edit", searchable: false },
   { key: "preInvoiceStatus", label: "Pre-Invoice", searchable: false },
   ...baseColumns
@@ -253,7 +289,7 @@ const historyColumns = plannedActualFirst([
   { key: "accessories", label: "Accessories", searchable: true },
   { key: "actual", label: "Actual", searchable: true },
   { key: "overResolvedItems", label: "Quotation Mismatch", searchable: false },
-])
+]))
 
 export default function CheckInventoryPage() {
   const [orders, setOrders] = useState<any[]>([])
@@ -345,14 +381,11 @@ export default function CheckInventoryPage() {
   const [openNotification, setOpenNotification] = useState<any>(null)
   const [crmNameFilter, setCrmNameFilter] = useState<string>("all")
   const [isSubmitting, setIsSubmitting] = useState(false)
-  // Offer Show / Conveyed For Registration Form are hidden by default (still
-  // toggleable via Column Visibility) — everything else starts visible.
-  const DEFAULT_HIDDEN_COLUMNS = new Set(["offerShow", "conveyedForRegistration"])
   const [visiblePendingColumns, setVisiblePendingColumns] = useState<Record<string, boolean>>(
-    pendingColumns.reduce((acc, col) => ({ ...acc, [col.key]: !DEFAULT_HIDDEN_COLUMNS.has(col.key) }), {})
+    pendingColumns.reduce((acc, col) => ({ ...acc, [col.key]: DEFAULT_VISIBLE_COLUMNS.has(col.key) }), {})
   )
   const [visibleHistoryColumns, setVisibleHistoryColumns] = useState<Record<string, boolean>>(
-    historyColumns.reduce((acc, col) => ({ ...acc, [col.key]: !DEFAULT_HIDDEN_COLUMNS.has(col.key) }), {})
+    historyColumns.reduce((acc, col) => ({ ...acc, [col.key]: DEFAULT_VISIBLE_COLUMNS.has(col.key) }), {})
   )
 
   const { user: currentUser } = useAuth()
@@ -362,10 +395,10 @@ export default function CheckInventoryPage() {
   const [colsLoadedFor, setColsLoadedFor] = useState<string | null>(null)
   useEffect(() => {
     setVisiblePendingColumns(
-      loadSavedCols(colsUser, "pending", pendingColumns.reduce((acc, col) => ({ ...acc, [col.key]: !DEFAULT_HIDDEN_COLUMNS.has(col.key) }), {}))
+      loadSavedCols(colsUser, "pending", pendingColumns.reduce((acc, col) => ({ ...acc, [col.key]: DEFAULT_VISIBLE_COLUMNS.has(col.key) }), {}))
     )
     setVisibleHistoryColumns(
-      loadSavedCols(colsUser, "history", historyColumns.reduce((acc, col) => ({ ...acc, [col.key]: !DEFAULT_HIDDEN_COLUMNS.has(col.key) }), {}))
+      loadSavedCols(colsUser, "history", historyColumns.reduce((acc, col) => ({ ...acc, [col.key]: DEFAULT_VISIBLE_COLUMNS.has(col.key) }), {}))
     )
     try {
       setControlsOpen(localStorage.getItem(CONTROLS_KEY) === "1")
@@ -685,7 +718,7 @@ export default function CheckInventoryPage() {
   }
 
   const defaultCols = (cols: { key: string }[]) =>
-    cols.reduce((acc, col) => ({ ...acc, [col.key]: !DEFAULT_HIDDEN_COLUMNS.has(col.key) }), {} as Record<string, boolean>)
+    cols.reduce((acc, col) => ({ ...acc, [col.key]: DEFAULT_VISIBLE_COLUMNS.has(col.key) }), {} as Record<string, boolean>)
   const resetColumns = () =>
     isPendingTab(currentTab) ? setVisiblePendingColumns(defaultCols(pendingColumns)) : setVisibleHistoryColumns(defaultCols(historyColumns))
 
@@ -1248,7 +1281,7 @@ export default function CheckInventoryPage() {
       case "billingAddress":
       case "shippingAddress":
       case "inventoryRemarks":
-        return <div className="max-w-[200px] truncate" title={typeof value === "string" ? value : undefined}>{value}</div>
+        return <ExpandableText value={value} />
       case "historyEdit":
         return order.editable ? (
           <Button size="sm" variant="outline" onClick={() => handleOpenHistoryEdit(order)}>
@@ -1535,6 +1568,7 @@ export default function CheckInventoryPage() {
                 record={order}
                 renderCellContent={renderCellContent}
                 previewCount={6}
+                headerKey="companyName"
                 pinnedKeys={currentTab === "history" ? ["itemsPacked"] : []}
               />
             )}

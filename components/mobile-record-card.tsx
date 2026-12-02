@@ -28,6 +28,7 @@ export function MobileRecordCard({
   renderCellContent,
   previewCount = 5,
   pinnedKeys = [],
+  headerKey,
 }: {
   columns: RecordCardColumn[]
   visibleColumns: Record<string, boolean>
@@ -37,6 +38,9 @@ export function MobileRecordCard({
   // Button-style columns shown in the top action row next to "actions"
   // instead of among the label/value fields (and so never hidden behind "Show more").
   pinnedKeys?: string[]
+  // Column shown as a title on the left of the top action row (e.g. company
+  // name next to the Process button); removed from the label/value list.
+  headerKey?: string
 }) {
   const [expanded, setExpanded] = useState(false)
 
@@ -44,7 +48,11 @@ export function MobileRecordCard({
   const actionsColumn = visible.find((col) => col.key === "actions")
   const pinnedColumns = visible.filter((col) => pinnedKeys.includes(col.key))
   const topColumns = [...pinnedColumns, ...(actionsColumn ? [actionsColumn] : [])]
-  const fieldColumns = visible.filter((col) => col.key !== "actions" && !pinnedKeys.includes(col.key))
+  const fieldColumns = visible.filter(
+    (col) => col.key !== "actions" && !pinnedKeys.includes(col.key) && col.key !== headerKey,
+  )
+  const headerValue = headerKey ? renderCellContent(record, headerKey) : null
+  const hasHeader = headerValue !== "" && headerValue !== null && headerValue !== undefined
 
   const renderedFields = fieldColumns
     .map((col) => ({ col, value: renderCellContent(record, col.key) }))
@@ -55,11 +63,18 @@ export function MobileRecordCard({
 
   return (
     <div className="rounded-lg border bg-white p-4 space-y-3 shadow-sm">
-      {topColumns.length > 0 && (
-        <div className="flex flex-wrap justify-end gap-2 pb-2 border-b">
-          {topColumns.map((col) => (
-            <div key={col.key}>{renderCellContent(record, col.key)}</div>
-          ))}
+      {(topColumns.length > 0 || hasHeader) && (
+        <div className="flex items-center gap-2 pb-2 border-b">
+          {hasHeader && (
+            <div className="min-w-0 flex-1 text-sm font-semibold leading-snug break-words line-clamp-2">
+              {headerValue}
+            </div>
+          )}
+          <div className={`flex flex-wrap shrink-0 gap-2 ${hasHeader ? "" : "ml-auto"}`}>
+            {topColumns.map((col) => (
+              <div key={col.key}>{renderCellContent(record, col.key)}</div>
+            ))}
+          </div>
         </div>
       )}
       <dl className="space-y-2">
