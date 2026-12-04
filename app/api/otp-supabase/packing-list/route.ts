@@ -34,6 +34,12 @@ async function enrichOrderItemsWithCode(supabase: ReturnType<typeof getSupabaseA
   const codeByName = new Map(
     (masterItems || []).map((m: any) => [(m.item_name || "").trim().toLowerCase(), m.item_code])
   )
+  // Orders created before an lto_items rename still carry the old name — resolve those codes too.
+  const { data: renamed } = await supabase.from("lto_item_renames").select("item_code, old_name").in("old_name", nameList.slice(0, 500))
+  for (const r of renamed || []) {
+    const k = (r.old_name || "").trim().toLowerCase()
+    if (!codeByName.has(k)) codeByName.set(k, r.item_code)
+  }
 
   for (const r of rows) {
     if (!r.order?.items) continue
@@ -610,7 +616,13 @@ export async function GET(request: Request) {
       }
     }
 
-    return NextResponse.json({ success: true, data: scopeRowsByAccess(shaped, access) })
+    // Items renamed in lto_items (Tally names): old and new name are the same item. The page uses
+    // this to match a scanned QR / order item whichever name either side carries.
+    const { data: renameRows } = await supabase.from("lto_item_renames").select("old_name, new_name")
+    const nameAliases: Record<string, string> = {}
+    for (const r of renameRows || []) nameAliases[nameKey(r.old_name)] = nameKey(r.new_name)
+
+    return NextResponse.json({ success: true, data: scopeRowsByAccess(shaped, access), nameAliases })
   } catch (err: any) {
     console.error("GET /api/otp-supabase/packing-list exception:", err)
     return NextResponse.json({ success: false, error: err.message }, { status: 500 })

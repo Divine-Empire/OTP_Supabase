@@ -128,8 +128,14 @@ interface StockInfo {
 // same item, so it's the sole match key. Used by both the scan-time
 // belongs-to-this-order check and the compare-time qty grouping so they
 // can't drift apart again.
+//
+// Renamed items: lto_items names were changed to Tally names (table lto_item_renames), so an
+// order created earlier may carry the old name while the QR / manual pick carries the new one
+// (or the reverse). The API sends old -> new aliases and both map to the same key.
+let nameAliases: Record<string, string> = {}
 function itemMatchKey(name?: string | null) {
-  return (name || "").trim().toLowerCase()
+  const k = (name || "").trim().toLowerCase()
+  return nameAliases[k] ?? k
 }
 
 // Scan-in-progress draft persistence — so an accidental tab close/browser
@@ -460,6 +466,7 @@ export default function CheckInventoryPage() {
       const result = await response.json()
 
       if (result.success && Array.isArray(result.data)) {
+        nameAliases = result.nameAliases || {}
         const ordersData = result.data.map(mapCheckInventoryRowToUI)
         setOrders(ordersData)
       } else {
