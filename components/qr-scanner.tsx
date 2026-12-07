@@ -117,7 +117,7 @@ export function QrScanner({
   }, [])
 
   return (
-    <div className="space-y-2">
+    <div className={active ? "space-y-2" : ""}>
       <div
         id={containerId}
         className={active ? "rounded-lg overflow-hidden border bg-black [&_video]:!w-full [&_video]:!h-auto" : "hidden"}

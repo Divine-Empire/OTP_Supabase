@@ -7,6 +7,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Badge } from "@/components/ui/badge"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
+import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
@@ -305,6 +306,11 @@ export default function CheckInventoryPage() {
   const [error, setError] = useState<string | null>(null)
   const [selectedOrder, setSelectedOrder] = useState<any>(null)
   const [isDialogOpen, setIsDialogOpen] = useState(false)
+  // Scan Items form: the Order Items reference list is hidden by default (toggle ON = hidden).
+  const [hideOrderItems, setHideOrderItems] = useState(true)
+  useEffect(() => {
+    if (isDialogOpen) setHideOrderItems(true)
+  }, [isDialogOpen])
 
   // Scan -> Compare -> Preview flow
   const [dialogStep, setDialogStep] = useState<"scan" | "preview">("scan")
@@ -1610,14 +1616,24 @@ export default function CheckInventoryPage() {
               {dialogStep === "scan" && (
                 <>
                   <div className="space-y-2">
-                    <Label>
-                      {selectedOrder?.scanType === "repeat"
-                        ? "Order Items — original qty, packed so far, remaining (recheck the Remaining ones in the warehouse)"
-                        : selectedOrder?.scanType === "updated"
-                          ? "Order Items — quotation changed; recheck the items with Remaining qty"
-                          : "Order Items (reference — what to pull from the warehouse)"}
-                    </Label>
-                    {(() => {
+                    <div className="flex items-start justify-between gap-3">
+                      <Label className="min-w-0 flex-1 leading-snug">
+                        {selectedOrder?.scanType === "repeat"
+                          ? "Order Items — original qty, packed so far, remaining (recheck the Remaining ones in the warehouse)"
+                          : selectedOrder?.scanType === "updated"
+                            ? "Order Items — quotation changed; recheck the items with Remaining qty"
+                            : "Order Items (reference — what to pull from the warehouse)"}
+                      </Label>
+                      <label className="flex shrink-0 cursor-pointer items-center gap-2 text-xs font-medium text-muted-foreground">
+                        <span>Hide</span>
+                        <Switch
+                          checked={hideOrderItems}
+                          onCheckedChange={setHideOrderItems}
+                          aria-label="Hide order items"
+                        />
+                      </label>
+                    </div>
+                    {!hideOrderItems && (() => {
                       const summary: any[] = selectedOrder?.orderItemSummary || []
                       const freeLabel = stockInfo?.location ? `Free in ${stockInfo.location}` : "Free stock"
                       if (summary.length === 0) {
@@ -1683,7 +1699,7 @@ export default function CheckInventoryPage() {
                     })()}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-start gap-2">
                     <QrScanner onScan={handleQrScan} onError={setScannerError} />
                     <Button 
                       type="button" 
