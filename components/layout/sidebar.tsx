@@ -25,6 +25,7 @@ import {
   XCircle,
   UserCheck,
   Banknote,
+  Building2,
 } from "lucide-react";
 
 // Module-scoped (not component state) so it survives Sidebar's own
@@ -136,6 +137,12 @@ const menuItems = [
     label: "Order Cancel",
     icon: XCircle,
     step: "order-cancel",
+  },
+  {
+    href: "/client-master",
+    label: "Client Master",
+    icon: Building2,
+    step: "client-master",
   },
   { href: "/settings", label: "Settings", icon: Settings, step: "settings" },
 ];

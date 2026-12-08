@@ -148,7 +148,6 @@ const historyColumns = plannedActualFirst([
 // this set deliberately -- it's operational furniture (like Actions), not
 // one of the enumerated data columns.
 const DEFAULT_HIDDEN_COLUMNS = new Set([
-  "crmName",
   "itemList",
   "beforePhoto",
   "afterPhoto",

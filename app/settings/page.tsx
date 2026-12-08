@@ -64,6 +64,7 @@ const allSteps = [
   { id: "delivery-note", label: "Delivery Note" },
   { id: "credit-note", label: "Credit Note" },
   { id: "order-cancel", label: "Order Cancel" },
+  { id: "client-master", label: "Client Master" },
   { id: "settings", label: "Settings" },
 ]
 
@@ -79,6 +80,8 @@ export default function SettingsPage() {
   const [isUserDialogOpen, setIsUserDialogOpen] = useState(false)
   const [editingUser, setEditingUser] = useState<User | null>(null)
   const [userLoading, setUserLoading] = useState(true)
+  const [userSearch, setUserSearch] = useState("")
+  const [accessUser, setAccessUser] = useState<User | null>(null)
   const [showPassword, setShowPassword] = useState(false)
   const [visiblePasswords, setVisiblePasswords] = useState<Set<string>>(new Set())
   // False when the server couldn't verify an admin session (e.g. logged in
@@ -592,6 +595,12 @@ export default function SettingsPage() {
     )
   }
 
+  const userTerm = userSearch.trim().toLowerCase()
+  const visibleUsers = userTerm ? users.filter((u) => (u.fullName || "").toLowerCase().includes(userTerm)) : users
+  const accessAll =
+    !!accessUser &&
+    (accessUser.role === "admin" || accessUser.assignedSteps.includes("all") || accessUser.assignedSteps.length >= allSteps.length)
+
   return (
     <MainLayout>
       <div className="p-3 md:p-6 space-y-4 max-w-[1920px] mx-auto min-h-[calc(100vh-4rem)] flex flex-col">
@@ -638,10 +647,19 @@ export default function SettingsPage() {
             <CardContent className="p-0">
               {/* TAB 1: User Management */}
               <TabsContent value="users" className="mt-0">
-                <div className="flex items-center justify-between px-4 py-3 border-b bg-secondary/50">
-                  <p className="text-sm text-muted-foreground">Manage application accounts, credentials, and stage access permissions</p>
-                  <Badge variant="outline" className="font-mono shrink-0">
-                    {users.length} Active Users
+                <div className="flex flex-wrap items-center gap-2 px-4 py-3 border-b bg-secondary/50">
+                  <div className="relative min-w-[200px] flex-1 sm:max-w-sm">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                    <Input
+                      value={userSearch}
+                      onChange={(e) => setUserSearch(e.target.value)}
+                      placeholder="Search by full name..."
+                      aria-label="Search users by full name"
+                      className="h-9 bg-card pl-8"
+                    />
+                  </div>
+                  <Badge variant="outline" className="ml-auto font-mono shrink-0">
+                    {visibleUsers.length === users.length ? `${users.length} Active Users` : `${visibleUsers.length} of ${users.length} Users`}
                   </Badge>
                 </div>
                 {userLoading ? (
@@ -664,7 +682,7 @@ export default function SettingsPage() {
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {users.map((user) => (
+                        {visibleUsers.map((user) => (
                           <TableRow key={user.id} className="hover:bg-accent/60 transition-colors">
                             <TableCell>
                               <div className="flex gap-1">
@@ -716,30 +734,24 @@ export default function SettingsPage() {
                               )}
                             </TableCell>
                             <TableCell>
-                              <div className="flex flex-wrap gap-1">
-                                {user.role === "admin" ||
-                                user.assignedSteps.includes("all") ||
-                                user.assignedSteps.length >= allSteps.length ? (
-                                  <Badge variant="outline" className="bg-success/10 text-success border-success/25 text-xs">
-                                    All Steps (Full Access)
-                                  </Badge>
-                                ) : user.assignedSteps.length === 0 ? (
-                                  <span className="text-xs text-muted-foreground italic">No steps assigned</span>
-                                ) : (
-                                  user.assignedSteps.map((step) => (
-                                    <Badge key={step} variant="outline" className="text-xs bg-secondary text-foreground border-border">
-                                      {allSteps.find((s) => s.id === step)?.label || step}
-                                    </Badge>
-                                  ))
-                                )}
-                              </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-8 gap-1.5 px-2.5 text-xs"
+                                onClick={() => setAccessUser(user)}
+                                aria-label={`View page access of ${user.fullName}`}
+                              >
+                                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                                View
+                              </Button>
                             </TableCell>
                           </TableRow>
                         ))}
-                        {users.length === 0 && (
+                        {visibleUsers.length === 0 && (
                           <TableRow>
-                            <TableCell colSpan={6} className="text-center py-12 text-muted-foreground">
-                              No users found in database
+                            <TableCell colSpan={7} className="text-center py-12 text-muted-foreground">
+                              {users.length === 0 ? "No users found in database" : "No users match your search"}
                             </TableCell>
                           </TableRow>
                         )}
@@ -907,6 +919,30 @@ export default function SettingsPage() {
         </Tabs>
 
         {/* DIALOG: User Create/Edit */}
+        <Dialog open={!!accessUser} onOpenChange={(o) => { if (!o) setAccessUser(null) }}>
+          <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Page Access</DialogTitle>
+              <DialogDescription>{accessUser?.fullName}</DialogDescription>
+            </DialogHeader>
+            {accessAll ? (
+              <Badge variant="outline" className="w-fit bg-success/10 text-success border-success/25 text-xs">
+                All Steps (Full Access)
+              </Badge>
+            ) : !accessUser || accessUser.assignedSteps.length === 0 ? (
+              <p className="text-sm italic text-muted-foreground">No steps assigned</p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {accessUser.assignedSteps.map((step) => (
+                  <Badge key={step} variant="outline" className="text-xs bg-secondary text-foreground border-border">
+                    {allSteps.find((s) => s.id === step)?.label || step}
+                  </Badge>
+                ))}
+              </div>
+            )}
+          </DialogContent>
+        </Dialog>
+
         <Dialog open={isUserDialogOpen} onOpenChange={setIsUserDialogOpen}>
           <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
             <DialogHeader>
@@ -1022,63 +1058,12 @@ export default function SettingsPage() {
                   ))}
                 </div>
               </div>
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <Label>CRM Name Access</Label>
-                  {userFormData.role === "admin" ? (
-                    <span className="flex items-center gap-1 text-xs text-primary font-medium">
-                      <Lock className="h-3 w-3" />
-                      Auto-granted (Admin)
-                    </span>
-                  ) : (
-                    <Button
-                      type="button"
-                      variant="link"
-                      size="sm"
-                      className="p-0 h-auto text-xs text-accent-foreground"
-                      onClick={() => {
-                        if (userFormData.assignedCrmNames.length === crmNameOptions.length) {
-                          setUserFormData((prev) => ({ ...prev, assignedCrmNames: [] }))
-                        } else {
-                          setUserFormData((prev) => ({ ...prev, assignedCrmNames: crmNameOptions }))
-                        }
-                      }}
-                    >
-                      {userFormData.assignedCrmNames.length === crmNameOptions.length ? "Deselect All" : "Select All"}
-                    </Button>
-                  )}
-                </div>
-                {userFormData.role === "admin" ? (
-                  <p className="text-xs text-muted-foreground">
-                    Admins automatically see every CRM Name — the list below is locked and informational only.
-                  </p>
-                ) : (
-                  <p className="text-xs text-muted-foreground">
-                    A &apos;user&apos; role only sees, in every stage, orders whose CRM Name is checked here.
-                  </p>
-                )}
-                <div className="grid grid-cols-2 gap-2 max-h-48 overflow-y-auto border rounded-md p-3 bg-secondary/50">
-                  {crmNameOptions.length === 0 ? (
-                    <p className="text-xs text-muted-foreground col-span-2">No CRM names found in otp_orders yet.</p>
-                  ) : (
-                    crmNameOptions.map((name) => (
-                      <div key={name} className="flex items-center space-x-2">
-                        <Checkbox
-                          id={`crm-${name}`}
-                          checked={userFormData.assignedCrmNames.includes(name)}
-                          disabled={userFormData.role === "admin"}
-                          onCheckedChange={(checked) => handleCrmNameChange(name, checked as boolean)}
-                        />
-                        <Label
-                          htmlFor={`crm-${name}`}
-                          className={`text-sm font-normal ${userFormData.role === "admin" ? "text-muted-foreground" : "cursor-pointer"}`}
-                        >
-                          {name}
-                        </Label>
-                      </div>
-                    ))
-                  )}
-                </div>
+              <div className="space-y-1">
+                <Label>CRM Name Access</Label>
+                <p className="text-xs text-muted-foreground">
+                  Automatic: if this user&apos;s Full Name is one of the CRMs (Master &gt; Dropdowns &gt; crm_name), they see only that
+                  CRM&apos;s orders and clients in every stage. Admins and any other user see all.
+                </p>
               </div>
               <div className="space-y-2">
                 <Label>Location</Label>

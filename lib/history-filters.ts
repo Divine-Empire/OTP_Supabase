@@ -23,7 +23,8 @@ export interface HistoryParams {
   search: string
   crmName: string // "" = no filter
   restricted: boolean // non-admin: apply the access rules below (decided server-side, see lib/request-access.ts)
-  crmNames: string[] // restricted users: CRMs they may see (rows with no CRM are always visible)
+  crmScoped: boolean // the login is a CRM: limit to crmNames (rows with no CRM are always visible)
+  crmNames: string[]
   location: string // restricted users with a location set; "" = no location filter
   extra: Record<string, string>
 }
@@ -55,6 +56,7 @@ export function parseHistoryParams(sp: URLSearchParams, extraKeys: string[], acc
     search: (sp.get("search") || "").trim(),
     crmName: crm && crm !== "all" ? crm : "",
     restricted: access.restricted,
+    crmScoped: access.crmScoped,
     crmNames: access.crmNames,
     location: access.location,
     extra,
@@ -73,7 +75,7 @@ export function applyHistoryFilters(query: AnyQuery, p: HistoryParams, spec: His
   if (p.crmName) out = out.eq("crm_name", p.crmName)
   // Same rule as lib/access.ts: a row with no CRM / no location is visible to everyone.
   if (p.restricted) {
-    if (!spec.skipCrmAccess) {
+    if (!spec.skipCrmAccess && p.crmScoped) {
       out = out.or(
         p.crmNames.length ? `crm_name.is.null,crm_name.in.(${p.crmNames.map(q).join(",")})` : "crm_name.is.null"
       )

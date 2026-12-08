@@ -3,7 +3,8 @@ import { ALL_LOCATIONS } from "@/lib/locations"
 // Shared row-level access helper, used identically across every stage
 // page's Pending/History lists. Two independent checks, both must pass:
 //
-// CRM — user only sees rows whose crmName is in their assignedCrmNames.
+// CRM — a login whose full name is one of the CRMs (crmScope, set by the server at login from
+//   lto_dropdown crm_name) only sees rows of that CRM. Any other login is not limited by CRM.
 // Location — user only sees rows whose orderLocation equals their own
 //   otp_users.location.
 //
@@ -18,7 +19,7 @@ import { ALL_LOCATIONS } from "@/lib/locations"
 // know who's calling).
 export interface AccessUser {
   role?: string
-  assignedCrmNames?: string[]
+  crmScope?: string | null
   location?: string | null
 }
 
@@ -35,9 +36,9 @@ export function filterByAccess<T extends { crmName?: string; orderLocation?: str
 ): T[] {
   if (!currentUser || currentUser.role === "admin") return rows
 
-  const allowedCrm = new Set(currentUser.assignedCrmNames || [])
+  const scope = currentUser.crmScope ? currentUser.crmScope.trim().toUpperCase() : ""
   return rows.filter(
-    (row) => (!row.crmName || allowedCrm.has(row.crmName)) && canSeeLocation(row.orderLocation, currentUser)
+    (row) => (!scope || !row.crmName || row.crmName.trim().toUpperCase() === scope) && canSeeLocation(row.orderLocation, currentUser)
   )
 }
 

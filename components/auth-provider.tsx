@@ -10,7 +10,7 @@ interface User {
   fullName: string
   role: "admin" | "user"
   assignedSteps: string[]
-  assignedCrmNames?: string[]
+  crmScope?: string | null
   warehousePageAccess?: string
   location?: string
 }

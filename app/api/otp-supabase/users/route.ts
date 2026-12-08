@@ -2,6 +2,7 @@ import { NextResponse } from "next/server"
 import { getSupabaseAdmin } from "@/lib/supabase"
 import { SESSION_COOKIE, SESSION_MAX_AGE_SECONDS, createSessionToken, readSessionFromRequest } from "@/lib/session"
 import { requestAccess } from "@/lib/request-access"
+import { crmScopeFor } from "@/lib/crm-scope"
 
 // proxy.ts leaves this route open (login/logout have no cookie yet), so every
 // other action is gated here: managing users needs an active admin, re-checked
@@ -107,7 +108,7 @@ export async function POST(request: Request) {
         fullName: user.full_name,
         role: user.role,
         assignedSteps: user.assigned_steps || [],
-        assignedCrmNames: user.assigned_crm_names || [],
+        crmScope: await crmScopeFor(user.full_name),
         warehousePageAccess: user.warehouse_page_access || "",
         location: user.location || "",
         defaultGodown: user.default_godown || null,

@@ -46,7 +46,7 @@ const historyColumns = plannedActualFirst([
   { key: "actual", label: "Actual", searchable: true },
 ])
 
-const DEFAULT_HIDDEN_COLUMNS = new Set(["crmName", "contactPersonName", "contactNumber", "quotationNo"])
+const DEFAULT_HIDDEN_COLUMNS = new Set(["contactPersonName", "contactNumber", "quotationNo"])
 
 export default function CertificateHardcopyPage() {
   const [orders, setOrders] = useState<any[]>([])
