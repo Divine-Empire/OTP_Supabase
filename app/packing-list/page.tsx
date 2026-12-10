@@ -1,6 +1,6 @@
 "use client"
 
-import { Fragment, useState, useEffect, useMemo } from "react"
+import { Fragment, useState, useEffect, useMemo, useRef } from "react"
 import { MainLayout } from "@/components/layout/main-layout"
 import { Button } from "@/components/ui/button"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -316,6 +316,15 @@ export default function CheckInventoryPage() {
   const [dialogStep, setDialogStep] = useState<"scan" | "preview">("scan")
   const [scanRows, setScanRows] = useState<ScanRow[]>([])
   const [scannerError, setScannerError] = useState<string | null>(null)
+  // Continuous camera: valid scans land here first ("Just scanned"); one tap on
+  // "Add to Scanned List" moves them into scanRows. Discarded if the dialog closes.
+  const [stagedRows, setStagedRows] = useState<ScanRow[]>([])
+  const stagedRowsRef = useRef<ScanRow[]>([])
+  const scanRowsRef = useRef<ScanRow[]>([])
+  const scanQueueRef = useRef<Promise<void>>(Promise.resolve())
+  // Only one camera at a time: bumping a signal stops that scanner.
+  const [itemStopSignal, setItemStopSignal] = useState(0)
+  const [accessoryStopSignal, setAccessoryStopSignal] = useState(0)
   const [accessoryScanRows, setAccessoryScanRows] = useState<AccessoryScanRow[]>([])
   const [accessoryScannerError, setAccessoryScannerError] = useState<string | null>(null)
   const [compareItems, setCompareItems] = useState<CompareItem[]>([])
@@ -761,6 +770,7 @@ export default function CheckInventoryPage() {
     const username = currentUser?.username || "shared"
     const draft = orderId ? loadDraft(orderId, username) : null
     setScanRows(draft?.scanRows || [])
+    setStagedRows([])
     setAccessoryScanRows(draft?.accessoryScanRows || [])
     if (draft) {
       toast({
@@ -932,10 +942,11 @@ export default function CheckInventoryPage() {
   // serial scanned twice is ignored rather than double-counted. Qty per row
   // is filled in by hand afterwards — scan count itself is not the qty.
   // Rejects anything not on this order's own item list (see itemMatchKey).
-  const handleQrScan = async (raw: string) => {
+  const processQrScan = async (raw: string) => {
     const parsed = parseItemQr(raw)
     if (!parsed) {
       setScannerError(`Unrecognized QR: "${raw.slice(0, 60)}"`)
+      toast({ title: "Unrecognized QR", description: "Item rejected.", variant: "destructive" })
       return
     }
 
@@ -956,7 +967,12 @@ export default function CheckInventoryPage() {
 
     // Ask IMS whether this unit can really be packed from this order's godown
     // — before it joins the list. Skipped for a unit that's already scanned.
-    if (numbered && !scanRows.some((g) => g.serials.includes(parsed.serialNo))) {
+    const alreadyHave = (rows: ScanRow[]) => rows.some((g) => g.serials.includes(parsed.serialNo))
+    if (numbered && (alreadyHave(scanRowsRef.current) || alreadyHave(stagedRowsRef.current))) {
+      toast({ title: "Already scanned", description: `${parsed.serialNo} is already in the list.`, variant: "destructive" })
+      return
+    }
+    if (numbered) {
       const check = await checkSerialsWithIms([parsed.serialNo])
       if (check.blockedReason) {
         setScannerError(check.blockedReason)
@@ -968,7 +984,13 @@ export default function CheckInventoryPage() {
       }
     }
 
-    setScanRows((prev) => {
+    if (!numbered && [...scanRowsRef.current, ...stagedRowsRef.current].some((g) => itemMatchKey(g.itemName) === key)) {
+      toast({ title: "Already scanned", description: `${parsed.itemName} is already in the list (enter its qty there).` })
+      return
+    }
+
+    toast({ title: "Item Added", description: parsed.itemName })
+    setStagedRows((prev) => {
       const groupIndex = prev.findIndex((g) => itemMatchKey(g.itemName) === key)
 
       if (groupIndex === -1) {
@@ -994,6 +1016,65 @@ export default function CheckInventoryPage() {
     })
 
   }
+
+  // The camera stays open between scans, so scans are processed one at a time
+  // (each may await the IMS check) to keep duplicate detection reliable.
+  const handleQrScan = (raw: string) => {
+    scanQueueRef.current = scanQueueRef.current
+      .then(() => processQrScan(raw))
+      .catch((err) => console.error("Scan failed:", err))
+    return scanQueueRef.current
+  }
+
+  // Moves everything in the "Just scanned" staging list into the Scanned Items list.
+  const commitStagedRows = () => {
+    const staged = stagedRowsRef.current
+    if (staged.length === 0) return
+    setScanRows((prev) => {
+      const next = [...prev]
+      for (const s of staged) {
+        const idx = next.findIndex((g) => itemMatchKey(g.itemName) === itemMatchKey(s.itemName))
+        if (idx === -1) {
+          next.push(s)
+        } else if (s.serials.length > 0) {
+          const serials = [...next[idx].serials]
+          for (const sn of s.serials) if (!serials.includes(sn)) serials.push(sn)
+          next[idx] = { ...next[idx], serials, qty: String(serials.length) }
+        }
+      }
+      return next
+    })
+    setStagedRows([])
+    setScannerError(null)
+    toast({ title: "Added to Scanned List", description: `${staged.length} item(s) added.` })
+  }
+
+  const removeStagedSerial = (groupIndex: number, serialIndex: number) => {
+    setStagedRows((prev) => {
+      const group = prev[groupIndex]
+      if (!group) return prev
+      const serials = group.serials.filter((_, i) => i !== serialIndex)
+      if (serials.length === 0) return prev.filter((_, i) => i !== groupIndex)
+      const next = [...prev]
+      next[groupIndex] = { ...group, serials, qty: String(serials.length) }
+      return next
+    })
+  }
+
+  const removeStagedRow = (groupIndex: number) => {
+    setStagedRows((prev) => prev.filter((_, i) => i !== groupIndex))
+  }
+
+  useEffect(() => {
+    stagedRowsRef.current = stagedRows
+  }, [stagedRows])
+  useEffect(() => {
+    scanRowsRef.current = scanRows
+  }, [scanRows])
+  // Closing the dialog discards anything still staged.
+  useEffect(() => {
+    if (!isDialogOpen) setStagedRows([])
+  }, [isDialogOpen])
 
   // Accessories aren't checked against the order's item list (there's no
   // baseline to belong to) -- any valid Purchase-FMS-Supabase QR is
@@ -1700,8 +1781,17 @@ export default function CheckInventoryPage() {
                   </div>
 
                   <div className="flex flex-wrap items-start gap-2">
-                    <QrScanner onScan={handleQrScan} onError={setScannerError} />
-                    <Button 
+                    <QrScanner
+                      continuous
+                      autoStart
+                      onScan={handleQrScan}
+                      onError={setScannerError}
+                      stopSignal={itemStopSignal}
+                      onActiveChange={(a) => {
+                        if (a) setAccessoryStopSignal((n) => n + 1)
+                      }}
+                    />
+                    <Button
                       type="button" 
                       variant="outline" 
                       onClick={() => {
@@ -1718,6 +1808,45 @@ export default function CheckInventoryPage() {
                     </Button>
                   </div>
                   {scannerError && <p className="text-sm text-destructive">{scannerError}</p>}
+
+                  {stagedRows.length > 0 && (
+                    <div className="space-y-2 rounded-lg border border-primary/40 bg-primary/5 p-3">
+                      <Label>Just scanned ({stagedRows.length})</Label>
+                      <div className="divide-y rounded-md border bg-background">
+                        {stagedRows.map((row, index) => (
+                          <div key={itemMatchKey(row.itemName)} className="p-2">
+                            <div className="flex items-center gap-2">
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-sm font-medium">{row.itemName}</p>
+                                <p className="text-xs text-muted-foreground">
+                                  Code: {row.itemCode}
+                                  {row.serials.length > 0 ? ` · Qty: ${row.serials.length}` : ""}
+                                </p>
+                              </div>
+                              <Button type="button" size="icon" variant="ghost" className="h-7 w-7" onClick={() => removeStagedRow(index)}>
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            </div>
+                            {row.serials.length > 0 && (
+                              <div className="space-y-1 pl-4 pt-1">
+                                {row.serials.map((sn, si) => (
+                                  <div key={sn} className="flex items-center gap-2">
+                                    <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">Serial: {sn}</p>
+                                    <Button type="button" size="icon" variant="ghost" className="h-6 w-6" onClick={() => removeStagedSerial(index, si)}>
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </Button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                      <Button type="button" className="w-full" onClick={commitStagedRows}>
+                        Add to Scanned List
+                      </Button>
+                    </div>
+                  )}
 
                   {manualEntryMode === "item" && (
                     <div className="border p-4 rounded-md space-y-4 bg-muted/30">
@@ -1876,7 +2005,15 @@ export default function CheckInventoryPage() {
                       running count carried forward to later stages.
                     </p>
                     <div className="flex items-center gap-2">
-                      <QrScanner onScan={handleAccessoryQrScan} onError={setAccessoryScannerError} label="Scan Accessory QR" />
+                      <QrScanner
+                        onScan={handleAccessoryQrScan}
+                        onError={setAccessoryScannerError}
+                        label="Scan Accessory QR"
+                        stopSignal={accessoryStopSignal}
+                        onActiveChange={(a) => {
+                          if (a) setItemStopSignal((n) => n + 1)
+                        }}
+                      />
                       <Button 
                         type="button" 
                         variant="outline" 
