@@ -4,6 +4,8 @@ import { parseHistoryParams, applyHistoryFilters, pageJson , crmFacet } from "@/
 import { requestAccess, scopeRowsByAccess } from "@/lib/request-access"
 import { fetchAllRows } from "@/lib/fetch-all"
 import { tryCreatePfmsIndent } from "@/lib/pfms"
+import { fetchPackedByOrder, indentCreationFor, nameKey } from "@/lib/packed-qty"
+import { createTimer } from "@/lib/server-timing"
 
 // Stage — Indent Creation. Replaces the old "Material Received" stage —
 // see Database/52_indent_creation_stage.sql. One table backs all 3 tabs:
@@ -44,16 +46,36 @@ export async function GET(request: Request) {
 
     // material_received IS NULL too on Pending: a 'Rejected' row never gets
     // indent_created_at, so indent_created_at IS NULL alone would keep it here.
-    const data = await fetchAllRows((from, to) => {
-      const q = supabase.from("otp_indent_creation").select("*, order:otp_orders(*)")
-      const filtered =
-        status === "material-received"
-          ? q.not("indent_created_at", "is", null).is("material_received", null)
-          : q.is("indent_created_at", null).is("material_received", null)
-      return filtered.order("created_at", { ascending: false }).order("id").range(from, to)
-    })
+    // Access check and the row query are independent -> run together (was: one after the other).
+    // Only the order columns the screen uses (items is needed on Pending for the Original / Packed /
+    // Remaining table), not the whole otp_orders row.
+    const timer = createTimer()
+    const orderCols =
+      "id, order_no, quotation_number, company_name, crm_name, order_location, items_accessories, contact_person, phone_number, quotation_copy" +
+      (status === "material-received" ? "" : ", items")
+    const [access, data] = await Promise.all([
+      timer.time("access", requestAccess(request)),
+      timer.time(
+        "rows",
+        fetchAllRows((from, to) => {
+          const q = supabase.from("otp_indent_creation").select(`*, order:otp_orders(${orderCols})`)
+          const filtered =
+            status === "material-received"
+              ? q.not("indent_created_at", "is", null).is("material_received", null)
+              : q.is("indent_created_at", null).is("material_received", null)
+          return filtered.order("created_at", { ascending: false }).order("id").range(from, to)
+        })
+      ),
+    ])
 
-    return NextResponse.json({ success: true, data: scopeRowsByAccess(data, await requestAccess(request)) })
+    const scoped = scopeRowsByAccess(data, access)
+    // Pending: same Original / Packed numbers Packing List shows (lib/packed-qty.ts).
+    if (status !== "material-received" && scoped.length > 0) {
+      const packedByOrder = await timer.time("packed", fetchPackedByOrder(supabase, scoped.map((r: any) => r.order_id)))
+      for (const r of scoped as any[]) r.packedByName = packedByOrder.get(r.order_id) || {}
+    }
+
+    return NextResponse.json({ success: true, data: scoped }, { headers: timer.headers() })
   } catch (err: any) {
     console.error("GET /api/otp-supabase/indent-creation exception:", err)
     return NextResponse.json({ success: false, error: err.message }, { status: 500 })
@@ -67,14 +89,15 @@ export async function POST(request: Request) {
     const body = await request.json()
     const {
       indentId,
-      customerWantsMaterialAs,
+      items: editedItems,
       warehouseLocation,
       receivingLeadTime,
       inventoryPhotoUrl,
       remarks,
     } = body as {
       indentId: string
-      customerWantsMaterialAs?: string
+      // The qty the user left on each item in the form (matched by item_name). 0 = not needed.
+      items?: { item_name: string; qty: number | string }[]
       warehouseLocation?: string
       receivingLeadTime?: number | string
       inventoryPhotoUrl?: string
@@ -93,7 +116,7 @@ export async function POST(request: Request) {
 
     const { data: indentRow, error: fetchError } = await supabase
       .from("otp_indent_creation")
-      .select("order_id, items, indent_created_at, material_received, order:otp_orders(order_no, crm_name)")
+      .select("order_id, items, indent_created_at, material_received, order:otp_orders(order_no, crm_name, items)")
       .eq("id", indentId)
       .maybeSingle()
     if (fetchError) throw fetchError
@@ -107,13 +130,30 @@ export async function POST(request: Request) {
     // Items whose qty dropped to 0 (quotation reduced/removed after the
     // shortage was raised) are dropped here rather than indented, and saved
     // back so Material Received later only opens ledger rows for real qty.
-    const liveItems = ((indentRow.items || []) as any[]).filter((it) => (Number(it.qty) || 0) > 0)
+    // The qty typed in the form is applied first (item_name match), so the form's edits and the
+    // submit are one atomic step; then 0-qty items drop out.
+    let currentItems = (indentRow.items || []) as any[]
+    if (Array.isArray(editedItems)) {
+      const qtyByName = new Map(editedItems.map((it) => [nameKey(it.item_name), Number(it.qty)]))
+      for (const q of qtyByName.values()) {
+        if (!Number.isFinite(q) || q < 0) {
+          return NextResponse.json({ success: false, error: "Qty must be 0 or more" }, { status: 400 })
+        }
+      }
+      currentItems = currentItems.map((it) => {
+        const k = nameKey(it.item_name)
+        return qtyByName.has(k) ? { ...it, qty: qtyByName.get(k) } : it
+      })
+    }
+    const liveItems = currentItems.filter((it) => (Number(it.qty) || 0) > 0)
     if (liveItems.length === 0) {
       return NextResponse.json(
-        { success: false, error: "All items are 0 qty — edit the qty or reject this indent instead" },
+        { success: false, error: "All items are 0 qty — reject this indent instead" },
         { status: 400 }
       )
     }
+    // Decided here from the real order list, never taken from the browser.
+    const creationFor = indentCreationFor((indentRow as any).order?.items, liveItems)
 
     // Best-effort — see lib/pfms.ts. Returns null (and is a no-op) while
     // PFMS_CREATE_INDENT_URL is unset, same as before.
@@ -130,7 +170,7 @@ export async function POST(request: Request) {
     const { error: updateError } = await supabase
       .from("otp_indent_creation")
       .update({
-        customer_wants_material_as: customerWantsMaterialAs || null,
+        indent_creation_for: creationFor,
         created_by: actorName,
         warehouse_location: warehouseLocation || null,
         receiving_lead_time: receivingLeadTime ? Number(receivingLeadTime) : null,
@@ -162,8 +202,9 @@ export async function POST(request: Request) {
 }
 
 // Pending-tab only (indent_created_at IS NULL) actions on a row:
-//   editQty — set each item's qty (>= 0), matched by item_name.
-//   reject  — only when every item is 0 qty: straight to History as
+//   editQty — set each item's qty (>= 0), matched by item_name. (The form now sends its qty edits
+//             with Submit / Reject instead; this stays for direct API use.)
+//   reject  — only when every item is 0 qty (optionally sent along as `items`): straight to History as
 //             'Rejected'. No PFMS indent, and deliberately no
 //             otp_check_inventory_shortage ledger row (unlike Material
 //             Received), so the order is NOT queued back into Packing List.
@@ -214,7 +255,16 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ success: true })
     }
 
-    if (current.some((it) => (Number(it.qty) || 0) > 0)) {
+    // The form sends the qty it shows (all 0 when the user zeroed every item) along with the reject.
+    let effective = current
+    if (Array.isArray(items)) {
+      const qtyByName = new Map(items.map((it) => [nameKey(it.item_name), Number(it.qty)]))
+      effective = current.map((it) => {
+        const k = nameKey(it.item_name)
+        return qtyByName.has(k) ? { ...it, qty: qtyByName.get(k) } : it
+      })
+    }
+    if (effective.some((it) => (Number(it.qty) || 0) > 0)) {
       return NextResponse.json(
         { success: false, error: "Only an indent whose items are all 0 qty can be rejected" },
         { status: 400 }
@@ -223,6 +273,7 @@ export async function PATCH(request: Request) {
     const { error } = await supabase
       .from("otp_indent_creation")
       .update({
+        items: effective,
         material_received: "Rejected",
         material_received_by: by || null,
         material_received_at: new Date().toISOString(),

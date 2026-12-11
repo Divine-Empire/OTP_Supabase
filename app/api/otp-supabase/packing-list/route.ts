@@ -4,6 +4,7 @@ import { subGodownFor } from "@/lib/locations"
 import { syncWaveReservation } from "@/lib/ims-reservation"
 import { parseHistoryParams, applyHistoryFilters, pageJson , crmFacet } from "@/lib/history-filters"
 import { requestAccess, scopeRowsByAccess } from "@/lib/request-access"
+import { fetchPackedByOrder } from "@/lib/packed-qty"
 
 // otp_orders.items only carries {item_name, quantity} — it was populated
 // straight from lto_enquiry_items/lto_lead_items, neither of which track an
@@ -592,18 +593,7 @@ export async function GET(request: Request) {
     // Already-packed qty per item across every earlier wave of the order (Process form reference).
     // "new" orders have no wave yet, so only partial / updated orders are looked up.
     const packedOrderIds = Array.from(new Set([...repeatShaped, ...updatedShaped].map((r: any) => r.order?.id).filter(Boolean)))
-    const waveRows = await fetchByIds(packedOrderIds as string[], (chunk) =>
-      supabase.from("otp_check_inventory").select("order_id, items").in("order_id", chunk)
-    )
-    const packedByOrder = new Map<string, Record<string, number>>()
-    for (const w of waveRows as any[]) {
-      const acc = packedByOrder.get(w.order_id) || {}
-      for (const it of (w.items || []) as any[]) {
-        const k = nameKey(it.item_name)
-        acc[k] = (acc[k] || 0) + (Number(it.scanned_qty) || 0)
-      }
-      packedByOrder.set(w.order_id, acc)
-    }
+    const packedByOrder = await fetchPackedByOrder(supabase, packedOrderIds as string[])
     for (const row of shaped) row.packedByName = packedByOrder.get(row.order?.id) || {}
 
     // Backfill item codes for any shortageItems entry still missing one

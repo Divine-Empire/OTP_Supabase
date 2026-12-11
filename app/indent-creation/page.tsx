@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Label } from "@/components/ui/label"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
+import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { RefreshCw, Eye } from "lucide-react"
 import { useServerHistory } from "@/hooks/use-server-history"
@@ -19,6 +20,8 @@ import { filterByAccess, crmNameOptionsFrom } from "@/lib/access"
 import { MobileRecordCard } from "@/components/mobile-record-card"
 import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge, useConfirmDialog } from "@/components/shared"
 import { plannedActualFirst } from "@/lib/stage-columns"
+import { indentCreationFor } from "@/lib/packed-qty"
+import { INDENT_WAREHOUSES, indentWarehouseFor } from "@/lib/locations"
 
 // Base columns shared across all 3 tabs.
 const baseColumns = [
@@ -36,7 +39,7 @@ const baseColumns = [
 // The process-form's own captured fields (shown read-only from the Material
 // Received tab onward).
 const indentFieldColumns = [
-  { key: "customerWantsMaterialAs", label: "Customer Wants Material As", searchable: true },
+  { key: "indentCreationFor", label: "Indent Creation For", searchable: true },
   { key: "createdBy", label: "Created By", searchable: true },
   { key: "warehouseLocation", label: "Warehouse Location", searchable: true },
   { key: "receivingLeadTime", label: "Receiving Lead Time", searchable: false },
@@ -73,7 +76,9 @@ export default function IndentCreationPage() {
   // Pending tab — Indent Creation process form
   const [selectedOrder, setSelectedOrder] = useState<any>(null)
   const [isDialogOpen, setIsDialogOpen] = useState(false)
-  const [customerWantsMaterialAs, setCustomerWantsMaterialAs] = useState("")
+  // Item qty shown in the form (indent items, by name). Hidden by default, like Packing List's order items.
+  const [formQty, setFormQty] = useState<Record<string, string>>({})
+  const [hideItems, setHideItems] = useState(true)
   const [warehouseLocationValue, setWarehouseLocationValue] = useState("")
   const [receivingLeadTime, setReceivingLeadTime] = useState("")
   const [inventoryPhotoFile, setInventoryPhotoFile] = useState<File | null>(null)
@@ -83,10 +88,6 @@ export default function IndentCreationPage() {
   const [selectedMROrder, setSelectedMROrder] = useState<any>(null)
   const [isMRDialogOpen, setIsMRDialogOpen] = useState(false)
   const [materialReceivedValue, setMaterialReceivedValue] = useState("")
-
-  // Pending tab — Edit Qty dialog
-  const [editQtyOrder, setEditQtyOrder] = useState<any>(null)
-  const [editQtyValues, setEditQtyValues] = useState<Record<string, string>>({})
 
   const [itemListDialogOpen, setItemListDialogOpen] = useState(false)
   const [itemListDialogItems, setItemListDialogItems] = useState<any[]>([])
@@ -223,10 +224,16 @@ export default function IndentCreationPage() {
   const showAllHistoryColumns = () => setVisibleHistoryColumns(historyColumns.reduce((acc, col) => ({ ...acc, [col.key]: true }), {}))
   const hideAllHistoryColumns = () => setVisibleHistoryColumns(historyColumns.reduce((acc, col) => ({ ...acc, [col.key]: false }), {}))
 
+  // The qty currently typed in the form, and what that makes the indent: Full-Order or Partial.
+  const formItems = Object.entries(formQty).map(([item_name, qty]) => ({ item_name, qty: Number(qty) || 0 }))
+  const allFormZero = formItems.length > 0 && formItems.every((it) => it.qty <= 0)
+  const creationFor = selectedOrder ? indentCreationFor(selectedOrder.orderItemsRaw, formItems.filter((it) => it.qty > 0)) : ""
+
   const handleProcess = (order: any) => {
     setSelectedOrder(order)
-    setCustomerWantsMaterialAs("")
-    setWarehouseLocationValue("")
+    setFormQty(Object.fromEntries((order.rawItems || []).map((it: any) => [it.item_name, String(it.qty ?? 0)])))
+    setHideItems(true)
+    setWarehouseLocationValue(indentWarehouseFor(order.orderLocation))
     setReceivingLeadTime("")
     setInventoryPhotoFile(null)
     setRemarks("")
@@ -249,6 +256,11 @@ export default function IndentCreationPage() {
   // the PFMS side — see lib/pfms.ts).
   const handleSubmit = async () => {
     if (!selectedOrder) return
+
+    if (allFormZero) {
+      toast.error("All items are 0 qty — reject this indent instead")
+      return
+    }
 
     if (!warehouseLocationValue) {
       toast.error("Warehouse location is required")
@@ -278,7 +290,7 @@ export default function IndentCreationPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           indentId: selectedOrder.indentId || selectedOrder.id,
-          customerWantsMaterialAs,
+          items: formItems,
           warehouseLocation: warehouseLocationValue,
           receivingLeadTime,
           inventoryPhotoUrl,
@@ -308,7 +320,7 @@ export default function IndentCreationPage() {
           })
         }
 
-        toast.success(`Order ${selectedOrder.orderNo} — indent created, moved to Material Received.`)
+        toast.success(`Order ${selectedOrder.orderNo} — indent created, moved to Material Receiving.`)
       } else {
         throw new Error(result.error || "Update failed")
       }
@@ -355,13 +367,6 @@ export default function IndentCreationPage() {
     }
   }
 
-  const openEditQty = (order: any) => {
-    setEditQtyOrder(order)
-    setEditQtyValues(
-      Object.fromEntries((order.rawItems || []).map((it: any) => [it.item_name, String(it.qty ?? 0)]))
-    )
-  }
-
   const patchIndent = async (payload: Record<string, any>) => {
     setIsSubmitting(true)
     try {
@@ -381,20 +386,7 @@ export default function IndentCreationPage() {
     }
   }
 
-  const handleSaveEditQty = async () => {
-    if (!editQtyOrder) return
-    const ok = await patchIndent({
-      indentId: editQtyOrder.indentId || editQtyOrder.id,
-      action: "editQty",
-      items: Object.entries(editQtyValues).map(([item_name, qty]) => ({ item_name, qty: Number(qty) })),
-    })
-    if (ok) {
-      setEditQtyOrder(null)
-      await fetchPendingOrders()
-    }
-  }
-
-  const handleReject = (order: any) => {
+  const handleReject = (order: any, zeroedItems?: { item_name: string; qty: number }[]) => {
     askConfirm(
       {
         title: "Reject Indent",
@@ -406,9 +398,14 @@ export default function IndentCreationPage() {
         const ok = await patchIndent({
           indentId: order.indentId || order.id,
           action: "reject",
+          items: zeroedItems,
           by: currentUser?.fullName || currentUser?.username || "Admin",
         })
-        if (ok) await fetchPendingOrders()
+        if (ok) {
+          setIsDialogOpen(false)
+          setSelectedOrder(null)
+          await fetchPendingOrders()
+        }
       }
     )
   }
@@ -432,14 +429,6 @@ export default function IndentCreationPage() {
                   Process
                 </Button>
               )}
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => openEditQty(order)}
-                className="h-7 px-2 text-xs font-medium border-input bg-card hover:bg-accent"
-              >
-                Edit Qty
-              </Button>
               {allZero && (
                 <Button
                   size="sm"
@@ -523,8 +512,8 @@ export default function IndentCreationPage() {
 
   const tabs = useMemo(
     () => [
-      { id: "pending", label: "Pending", count: filteredPendingOrders.length },
-      { id: "material-received", label: "Material Received", count: filteredMaterialReceivedOrders.length },
+      { id: "pending", label: "Create-Indent", count: filteredPendingOrders.length },
+      { id: "material-received", label: "Material Receiving", count: filteredMaterialReceivedOrders.length },
       { id: "history", label: "History", count: historyTotal },
     ],
     [filteredPendingOrders.length, filteredMaterialReceivedOrders.length, historyTotal]
@@ -553,9 +542,8 @@ export default function IndentCreationPage() {
 
   const handleTabChange = (val: string) => {
     setCurrentTab(val)
-    if (val === "material-received") {
-      fetchMaterialReceivedOrders()
-    } else if (val === "history") {
+    // Pending and Material Receiving were already fetched on load (Refresh re-reads them); only History pages by itself.
+    if (val === "history") {
       setHistoryPage(1)
       fetchHistoryOrders()
     }
@@ -725,37 +713,80 @@ export default function IndentCreationPage() {
 
         {/* Pending -> Material Received: Indent Creation process form */}
         <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-          <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+          <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Process Indent Creation</DialogTitle>
               <DialogDescription>
-                Shortage qty will go to Material Received pending, and an indent will be raised for it.
+                Shortage qty will go to Material Receiving, and an indent will be raised for it.
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
+              <div className="grid grid-cols-5 gap-4">
+                <div className="col-span-2 space-y-2">
                   <Label htmlFor="orderNo">Order No.</Label>
                   <Input id="orderNo" value={selectedOrder?.orderNo || ""} disabled />
                 </div>
-                <div className="space-y-2">
+                <div className="col-span-3 space-y-2">
                   <Label htmlFor="companyName">Company Name</Label>
                   <Input id="companyName" value={selectedOrder?.companyName || ""} disabled />
                 </div>
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="customerDecision">Customer wants material as</Label>
-                <Select value={customerWantsMaterialAs} onValueChange={setCustomerWantsMaterialAs}>
-                  <SelectTrigger id="customerDecision">
-                    <SelectValue placeholder="Select option" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="When full material will available">When full material will available</SelectItem>
-                    <SelectItem value="Order cancel">Order cancel</SelectItem>
-                    <SelectItem value="Partial">Partial</SelectItem>
-                  </SelectContent>
-                </Select>
+                <Label htmlFor="indentCreationFor">Indent Creation for</Label>
+                <Input id="indentCreationFor" value={allFormZero ? "-" : creationFor} disabled />
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-start justify-between gap-3">
+                  <Label className="min-w-0 flex-1 leading-snug">
+                    Items to indent — original qty, packed so far, remaining. Set 0 for an item that is not needed.
+                  </Label>
+                  <label className="flex shrink-0 cursor-pointer items-center gap-2 text-xs font-medium text-muted-foreground">
+                    <span>Hide</span>
+                    <Switch checked={hideItems} onCheckedChange={setHideItems} aria-label="Hide items" />
+                  </label>
+                </div>
+                {!hideItems && (
+                  <div className="divide-y rounded-md border">
+                    {(selectedOrder?.rawItems || []).map((it: any) => {
+                      const info = (selectedOrder?.orderItemSummary || []).find(
+                        (x: any) => (x.item_name || "").trim().toLowerCase() === (it.item_name || "").trim().toLowerCase()
+                      )
+                      const qty = formQty[it.item_name] ?? ""
+                      return (
+                        <div key={it.item_name} className="space-y-1.5 p-2.5">
+                          <p className="break-words text-sm font-medium">{it.item_name}</p>
+                          <div className="grid grid-cols-4 items-end gap-1.5 text-center">
+                            <div className="rounded bg-muted/50 px-1 py-1">
+                              <p className="text-[10px] leading-tight text-muted-foreground">Original</p>
+                              <p className="text-sm font-semibold">{info?.ordered ?? "-"}</p>
+                            </div>
+                            <div className="rounded bg-muted/50 px-1 py-1">
+                              <p className="text-[10px] leading-tight text-muted-foreground">Packed</p>
+                              <p className="text-sm font-semibold">{info?.packed ?? "-"}</p>
+                            </div>
+                            <div className="rounded bg-muted/50 px-1 py-1">
+                              <p className="text-[10px] leading-tight text-muted-foreground">Remaining</p>
+                              <p className="text-sm font-semibold">{info?.remaining ?? "-"}</p>
+                            </div>
+                            <div>
+                              <p className="text-[10px] leading-tight text-muted-foreground">Indent Qty</p>
+                              <Input
+                                type="number"
+                                min={0}
+                                className="h-8 px-2 text-right"
+                                value={qty}
+                                onChange={(e) => setFormQty((prev) => ({ ...prev, [it.item_name]: e.target.value }))}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+                {allFormZero && <p className="text-xs text-destructive">All items are 0 qty — nothing to indent. Reject this indent instead.</p>}
               </div>
 
               <div className="grid grid-cols-2 gap-4">
@@ -768,10 +799,9 @@ export default function IndentCreationPage() {
                       <SelectValue placeholder="Select location" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="C.G Warehouse">C.G Warehouse</SelectItem>
-                      <SelectItem value="NE Warehouse">NE Warehouse</SelectItem>
-                      <SelectItem value="Maniquip Store">Maniquip Store</SelectItem>
-                      <SelectItem value="Head Office">Head Office</SelectItem>
+                      {INDENT_WAREHOUSES.map((w) => (
+                        <SelectItem key={w} value={w}>{w}</SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 </div>
@@ -805,6 +835,15 @@ export default function IndentCreationPage() {
                 <Button variant="outline" onClick={() => setIsDialogOpen(false)}>
                   Cancel
                 </Button>
+                {allFormZero ? (
+                  <Button
+                    variant="destructive"
+                    disabled={isSubmitting}
+                    onClick={() => handleReject(selectedOrder, formItems.map((it) => ({ item_name: it.item_name, qty: 0 })))}
+                  >
+                    Reject Indent
+                  </Button>
+                ) : (
                 <Button onClick={handleSubmit} disabled={isSubmitting}>
                   {isSubmitting ? (
                     <>
@@ -815,6 +854,7 @@ export default function IndentCreationPage() {
                     "Submit"
                   )}
                 </Button>
+                )}
               </div>
             </div>
           </DialogContent>
@@ -859,41 +899,6 @@ export default function IndentCreationPage() {
                   )}
                 </Button>
               </div>
-            </div>
-          </DialogContent>
-        </Dialog>
-
-        {/* Edit Qty Dialog (Pending tab) */}
-        <Dialog open={!!editQtyOrder} onOpenChange={(open) => !open && setEditQtyOrder(null)}>
-          <DialogContent className="max-w-md max-h-[85vh] flex flex-col overflow-hidden">
-            <DialogHeader>
-              <DialogTitle>Edit Qty — {editQtyOrder?.orderNo}</DialogTitle>
-              <DialogDescription>
-                Set 0 for an item that&apos;s no longer needed. 0-qty items are skipped on Process; if every item is 0 you can
-                Reject the indent instead.
-              </DialogDescription>
-            </DialogHeader>
-            <div className="flex-1 overflow-y-auto space-y-3">
-              {Object.entries(editQtyValues).map(([itemName, qty]) => (
-                <div key={itemName} className="flex items-center justify-between gap-3">
-                  <Label className="text-sm font-normal">{itemName}</Label>
-                  <Input
-                    type="number"
-                    min={0}
-                    className="w-24 text-right"
-                    value={qty}
-                    onChange={(e) => setEditQtyValues((prev) => ({ ...prev, [itemName]: e.target.value }))}
-                  />
-                </div>
-              ))}
-            </div>
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setEditQtyOrder(null)}>
-                Cancel
-              </Button>
-              <Button onClick={handleSaveEditQty} disabled={isSubmitting}>
-                Save
-              </Button>
             </div>
           </DialogContent>
         </Dialog>

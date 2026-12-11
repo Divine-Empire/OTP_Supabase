@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { getSupabaseAdmin } from "@/lib/supabase"
 import { requestAccess, scopeLocation } from "@/lib/request-access"
+import { createTimer } from "@/lib/server-timing"
 
 // Sidebar-only pending counts, keyed by the sidebar's own kebab-case `step`
 // values so the component can look counts up with zero translation. Runs on
@@ -20,21 +21,24 @@ import { requestAccess, scopeLocation } from "@/lib/request-access"
 // one; an admin may narrow with ?location=<label>.
 export async function GET(request: Request) {
   try {
-    const location = scopeLocation(await requestAccess(request), new URL(request.url).searchParams.get("location"))
+    const timer = createTimer()
+    const location = scopeLocation(await timer.time("access", requestAccess(request)), new URL(request.url).searchParams.get("location"))
     const supabase = getSupabaseAdmin()
-
-    const { data, error } = await supabase.rpc("otp_pending_counts", { p_location: location || null })
-    if (error) throw error
-    if (!data || typeof data !== "object") throw new Error("otp_pending_counts returned no data")
 
     // Certi. Hardcopy is counted here rather than inside otp_pending_counts: that function also
     // feeds the Dashboard summary, which must not show this stage. Same location rule as above.
+    // The two queries don't depend on each other -> run together.
     let hardcopyQuery = supabase.from("otp_v_certi_hardcopy_pending").select("id", { count: "exact", head: true })
     if (location) hardcopyQuery = hardcopyQuery.or(`order_location.is.null,order_location.eq."${String(location).replace(/"/g, "")}"`)
-    const { count: hardcopyCount, error: hardcopyError } = await hardcopyQuery
+    const [{ data, error }, { count: hardcopyCount, error: hardcopyError }] = await Promise.all([
+      timer.time("counts_rpc", supabase.rpc("otp_pending_counts", { p_location: location || null })),
+      timer.time("hardcopy", hardcopyQuery),
+    ])
+    if (error) throw error
+    if (!data || typeof data !== "object") throw new Error("otp_pending_counts returned no data")
     if (hardcopyError) throw hardcopyError
 
-    return NextResponse.json({ success: true, data: { ...data, "certificate-hardcopy": hardcopyCount ?? 0 } })
+    return NextResponse.json({ success: true, data: { ...data, "certificate-hardcopy": hardcopyCount ?? 0 } }, { headers: timer.headers() })
   } catch (err: any) {
     console.error("GET /api/otp-supabase/pending-counts exception:", err)
     return NextResponse.json({ success: false, error: err.message }, { status: 500 })

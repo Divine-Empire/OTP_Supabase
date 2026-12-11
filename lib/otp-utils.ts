@@ -3,6 +3,7 @@
 // Formatters and converters between Supabase Views and UI Table models
 // ==============================================================================
 
+import { summarizeOrderItems } from "@/lib/packed-qty"
 import { FIELD_DEFS, FIELD_DB_COLUMN, getSectionForMode, type FieldKey } from "@/lib/dispatch-mode"
 
 // Packaging and Dispatch History has no per-mode static columns (11 modes x
@@ -485,11 +486,7 @@ export function mapCheckInventoryRowToUI(row: any): any {
     rawItems,
     // Process form reference: the order's FULL original item list with how much of each is already
     // packed (all earlier waves) and what is still left. A "new" order has nothing packed yet.
-    orderItemSummary: (order.items || []).map((it: any) => {
-      const ordered = Number(it.quantity) || 0
-      const packed = Number(row.packedByName?.[(it.item_name || "").trim().toLowerCase()]) || 0
-      return { item_name: it.item_name, description: it.description || "", ordered, packed, remaining: Math.max(ordered - packed, 0) }
-    }),
+    orderItemSummary: summarizeOrderItems(order.items, row.packedByName),
     ...itemFields,
   }
 }
@@ -1148,7 +1145,10 @@ export function mapIndentCreationRowToUI(row: any): any {
     contactNumber: order.phone_number || "",
     quotationCopy: order.quotation_copy || "",
 
-    customerWantsMaterialAs: row.customer_wants_material_as || "",
+    indentCreationFor: row.indent_creation_for || row.customer_wants_material_as || "",
+    packedByName: row.packedByName || {},
+    orderItemSummary: summarizeOrderItems(order.items, row.packedByName),
+    orderItemsRaw: order.items || [],
     createdBy: row.created_by || "",
     warehouseLocation: row.warehouse_location || "",
     receivingLeadTime: row.receiving_lead_time ?? "",

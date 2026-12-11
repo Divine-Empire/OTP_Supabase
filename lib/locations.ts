@@ -35,3 +35,18 @@ export function labelForImsCode(code: string): string {
   if (code === "CG") return "CG (unassigned)"
   return ORDER_LOCATIONS.find((l) => l.imsCode === code)?.label ?? code
 }
+
+// Indent Creation form's "Warehouse location" options (the names PFMS indents use) and which one an
+// order's location maps to. Service-Inbound-CG has no matching warehouse, so it is left for the user to pick.
+export const INDENT_WAREHOUSES = ["C.G Warehouse", "NE Warehouse", "Maniquip Store", "Head Office"] as const
+
+const INDENT_WAREHOUSE_BY_LOCATION: Record<string, (typeof INDENT_WAREHOUSES)[number]> = {
+  "Warehouse-CG": "C.G Warehouse",
+  "Warehouse-NE": "NE Warehouse",
+  "Maniquip-CG": "Maniquip Store",
+  "Head-Office-CG": "Head Office",
+}
+
+export function indentWarehouseFor(orderLocation: string | null | undefined): string {
+  return INDENT_WAREHOUSE_BY_LOCATION[orderLocation || ""] || ""
+}
