@@ -95,7 +95,7 @@ export function MainNav({ onOpenMobileMenu }: MainNavProps) {
   const isAdmin = user?.role === "admin";
 
   return (
-    <header className="sticky top-0 z-30 flex min-h-14 w-full items-center justify-between gap-3 border-b border-border bg-card px-4 py-2.5 shadow-[inset_0_2px_0_0_hsl(var(--brand-lime))] md:px-6">
+    <header className={"sticky top-0 z-30 flex min-h-14 w-full items-center justify-between gap-3 border-b border-border bg-card shadow-[inset_0_2px_0_0_hsl(var(--brand-lime))] " + (pathname === "/settings" ? "px-2 py-[5px] md:px-3" : "px-4 py-2.5 md:px-6")}>
       <div className="flex min-w-0 flex-1 items-center gap-3">
         {onOpenMobileMenu && (
           <Button

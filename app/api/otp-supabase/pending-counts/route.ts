@@ -38,7 +38,7 @@ export async function GET(request: Request) {
     if (!data || typeof data !== "object") throw new Error("otp_pending_counts returned no data")
     if (hardcopyError) throw hardcopyError
 
-    return NextResponse.json({ success: true, data: { ...data, "certificate-hardcopy": hardcopyCount ?? 0 } }, { headers: timer.headers() })
+    return NextResponse.json({ success: true, data: { ...data, "certificate-hardcopy": hardcopyCount ?? 0 } }, { headers: { ...timer.headers(), "Cache-Control": "private, max-age=60" } })
   } catch (err: any) {
     console.error("GET /api/otp-supabase/pending-counts exception:", err)
     return NextResponse.json({ success: false, error: err.message }, { status: 500 })

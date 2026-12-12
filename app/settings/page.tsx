@@ -602,8 +602,8 @@ export default function SettingsPage() {
     (accessUser.role === "admin" || accessUser.assignedSteps.includes("all") || accessUser.assignedSteps.length >= allSteps.length)
 
   return (
-    <MainLayout>
-      <div className="p-3 md:p-6 space-y-4 max-w-[1920px] mx-auto min-h-[calc(100vh-4rem)] flex flex-col">
+    <MainLayout fitViewport>
+      <div className="p-0 md:p-1 gap-4 max-w-[1920px] w-full mx-auto flex-1 min-h-0 flex flex-col">
         {/* Controls Card: Tabs, Actions */}
         <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
@@ -617,6 +617,22 @@ export default function SettingsPage() {
               onChange={(v) => setActiveTab(v as "users" | "tat" | "dropdown")}
               variant="segmented"
             />
+
+            {/* Name search sits between the tabs and the action buttons */}
+            <div className="flex flex-1 justify-center">
+              {activeTab === "users" && (
+                <div className="relative w-full sm:max-w-sm">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                  <Input
+                    value={userSearch}
+                    onChange={(e) => setUserSearch(e.target.value)}
+                    placeholder="Search by full name..."
+                    aria-label="Search users by full name"
+                    className="h-9 bg-card pl-8"
+                  />
+                </div>
+              )}
+            </div>
 
             <div className="flex items-center gap-2 self-end sm:self-auto">
               <Button
@@ -642,40 +658,26 @@ export default function SettingsPage() {
           </div>
         </div>
 
-        <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "users" | "tat" | "dropdown")}>
-          <Card className="rounded-xl border border-border bg-card shadow-xs overflow-hidden">
-            <CardContent className="p-0">
+        <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "users" | "tat" | "dropdown")} className="flex-1 min-h-0 flex flex-col">
+          {/* Fixed card: the page does not scroll, the table scrolls inside it under a sticky header */}
+          <Card className="rounded-xl border border-border bg-card shadow-xs overflow-hidden flex-1 min-h-0 flex flex-col">
+            <CardContent className="p-0 flex-1 min-h-0 overflow-auto">
               {/* TAB 1: User Management */}
               <TabsContent value="users" className="mt-0">
-                <div className="flex flex-wrap items-center gap-2 px-4 py-3 border-b bg-secondary/50">
-                  <div className="relative min-w-[200px] flex-1 sm:max-w-sm">
-                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-                    <Input
-                      value={userSearch}
-                      onChange={(e) => setUserSearch(e.target.value)}
-                      placeholder="Search by full name..."
-                      aria-label="Search users by full name"
-                      className="h-9 bg-card pl-8"
-                    />
-                  </div>
-                  <Badge variant="outline" className="ml-auto font-mono shrink-0">
-                    {visibleUsers.length === users.length ? `${users.length} Active Users` : `${visibleUsers.length} of ${users.length} Users`}
-                  </Badge>
-                </div>
                 {userLoading ? (
                   <div className="flex items-center justify-center h-48">
                     <RefreshCw className="h-6 w-6 animate-spin text-primary" />
                     <span className="ml-2 text-muted-foreground">Loading users...</span>
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
-                    <Table>
-                      <TableHeader className="bg-secondary">
+                  <div>
+                    <Table containerClassName="overflow-visible" className="[&_td]:p-1 [&_th]:px-1 [&_th]:h-9">
+                      <TableHeader className="bg-secondary sticky top-0 z-10">
                         <TableRow>
                           <TableHead className="w-[100px]">Actions</TableHead>
-                          <TableHead className="w-[180px]">Full Name</TableHead>
-                          <TableHead className="w-[150px]">Username</TableHead>
-                          <TableHead className="w-[140px]">Password</TableHead>
+                          <TableHead className="w-[230px]">Full Name</TableHead>
+                          <TableHead className="w-[290px]">Username</TableHead>
+                          <TableHead className="w-[170px]">Password</TableHead>
                           <TableHead className="w-[120px]">Role</TableHead>
                           <TableHead className="w-[160px]">Location</TableHead>
                           <TableHead>Page Access</TableHead>
@@ -824,11 +826,6 @@ export default function SettingsPage() {
 
               {/* TAB 3: Dropdown */}
               <TabsContent value="dropdown" className="mt-0">
-                <div className="px-4 py-3 border-b bg-secondary/50">
-                  <p className="text-sm text-muted-foreground">
-                    Add, edit, or delete values within an existing dropdown category. New categories aren&apos;t creatable from here.
-                  </p>
-                </div>
                 {dropdownLoading ? (
                   <div className="flex items-center justify-center h-48">
                     <RefreshCw className="h-6 w-6 animate-spin text-primary" />

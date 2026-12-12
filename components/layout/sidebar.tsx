@@ -38,7 +38,7 @@ import {
 let pendingCountsCache: Record<string, number> | null = null
 let pendingCountsCacheAt = 0
 let pendingCountsCacheKey = ""
-const PENDING_COUNTS_TTL_MS = 45_000
+const PENDING_COUNTS_TTL_MS = 60_000
 
 export function invalidateSidebarPendingCounts() {
   pendingCountsCacheAt = 0
@@ -168,9 +168,10 @@ export function Sidebar({ mobileOpen, onMobileOpenChange }: SidebarProps = {}) {
   );
 
   useEffect(() => {
-    const fetchCounts = () => {
+    const fetchCounts = (fresh = false) => {
       const query = countsLocation ? `?location=${encodeURIComponent(countsLocation)}` : "";
-      fetch(`/api/otp-supabase/pending-counts${query}`)
+      // fresh: after a submit, skip the 60 s browser cache so the counts update at once
+      fetch(`/api/otp-supabase/pending-counts${query}`, fresh ? { cache: "no-store" } : undefined)
         .then((res) => res.json())
         .then((result) => {
           if (result.success && result.data) {
@@ -192,7 +193,7 @@ export function Sidebar({ mobileOpen, onMobileOpenChange }: SidebarProps = {}) {
     }
 
     const handleInvalidate = () => {
-      fetchCounts();
+      fetchCounts(true);
     };
 
     window.addEventListener("otp:invalidate-pending-counts", handleInvalidate);
