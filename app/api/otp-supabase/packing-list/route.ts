@@ -876,6 +876,47 @@ export async function POST(request: Request) {
 // ponytail: sequential writes, not one DB transaction (same as POST above) —
 // a failure part-way can leave a wave half-edited. Move the cascade into a
 // plpgsql function if that ever happens in practice.
+// Hold / unhold and priority of an ORDER (open to every logged-in role). hold_by / hold_at always
+// hold whoever last held or unheld it. A high-priority order cannot be held, and a held one cannot be made high.
+export async function PUT(request: Request) {
+  try {
+    const { actorName } = await requestAccess(request)
+    if (!actorName) return NextResponse.json({ success: false, error: "Not signed in" }, { status: 401 })
+    const { orderId, action, priority } = (await request.json()) as { orderId?: string; action?: string; priority?: string }
+    if (!orderId || !["hold", "unhold", "priority"].includes(action || "")) {
+      return NextResponse.json({ success: false, error: "Missing orderId or invalid action" }, { status: 400 })
+    }
+    if (action === "priority" && priority !== "high" && priority !== "low") {
+      return NextResponse.json({ success: false, error: "Priority must be high or low" }, { status: 400 })
+    }
+
+    const supabase = getSupabaseAdmin()
+    const { data: order, error: readError } = await supabase.from("otp_orders").select("is_hold, priority").eq("id", orderId).maybeSingle()
+    if (readError) throw readError
+    if (!order) return NextResponse.json({ success: false, error: "Order not found" }, { status: 404 })
+
+    let patch: Record<string, unknown>
+    if (action === "priority") {
+      if (priority === "high" && order.is_hold) {
+        return NextResponse.json({ success: false, error: "Unhold the order before making it High priority" }, { status: 409 })
+      }
+      patch = { priority }
+    } else {
+      if (action === "hold" && order.priority === "high") {
+        return NextResponse.json({ success: false, error: "A High priority order cannot be put on hold. Set it to Low first" }, { status: 409 })
+      }
+      patch = { is_hold: action === "hold", hold_by: actorName, hold_at: new Date().toISOString() }
+    }
+
+    const { data, error } = await supabase.from("otp_orders").update(patch).eq("id", orderId).select("is_hold, priority, hold_by, hold_at").single()
+    if (error) throw error
+    return NextResponse.json({ success: true, data })
+  } catch (err: any) {
+    console.error("PUT /api/otp-supabase/packing-list exception:", err)
+    return NextResponse.json({ success: false, error: err.message }, { status: 500 })
+  }
+}
+
 export async function PATCH(request: Request) {
   try {
     const { actorName } = await requestAccess(request)

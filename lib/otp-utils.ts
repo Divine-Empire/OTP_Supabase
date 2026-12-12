@@ -411,6 +411,11 @@ export function mapCheckInventoryRowToUI(row: any): any {
     companyName: order.company_name || "",
     crmName: order.crm_name || "",
     orderLocation: order.order_location || "",
+    // Packing List hold / priority (otp_orders.is_hold, priority, hold_by, hold_at).
+    isHold: order.is_hold === true,
+    priority: order.priority === "high" ? "high" : "low",
+    holdBy: order.hold_by || "",
+    holdAt: formatDateTime(order.hold_at),
     accessories: (order.items_accessories || []).map((a: any) => `${a.item_name} x${a.quantity}`).join(", "),
     contactPersonName: order.contact_person || "",
     contactNumber: order.phone_number || "",

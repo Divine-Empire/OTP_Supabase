@@ -26,6 +26,7 @@ interface ColumnSelectorProps {
   onReset?: () => void;
   align?: "start" | "end" | "center";
   className?: string;
+  iconOnly?: boolean; // hide the label and n/m count, keep the icon (tooltip + aria-label carry the name)
 }
 
 /**
@@ -41,6 +42,7 @@ export function ColumnSelector({
   onReset,
   align = "end",
   className = "",
+  iconOnly = false,
 }: ColumnSelectorProps) {
   const shownCount = options.filter((o) => !!visible[o.key]).length;
 
@@ -51,13 +53,19 @@ export function ColumnSelector({
           type="button"
           variant="outline"
           size="sm"
+          title={iconOnly ? `Columns ${shownCount}/${options.length}` : undefined}
+          aria-label={iconOnly ? "Columns" : undefined}
           className={`h-9 items-center gap-2 rounded-md border-input bg-card px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent ${className}`}
         >
           <Columns3 className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-          <span>Columns</span>
-          <span className="tabular-nums text-xs text-muted-foreground">
-            {shownCount}/{options.length}
-          </span>
+          {!iconOnly && (
+            <>
+              <span>Columns</span>
+              <span className="tabular-nums text-xs text-muted-foreground">
+                {shownCount}/{options.length}
+              </span>
+            </>
+          )}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align={align} className="w-64 max-h-96 overflow-y-auto p-1.5 shadow-lg">

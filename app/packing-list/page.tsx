@@ -18,12 +18,12 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu"
-import { Trash2, RefreshCw, Eye, ScanLine, ArrowLeftRight, Bell, Filter, SlidersHorizontal } from "lucide-react"
+import { Trash2, RefreshCw, Eye, ScanLine, ArrowLeftRight, Bell, Filter, SlidersHorizontal, Loader2 } from "lucide-react"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useServerHistory } from "@/hooks/use-server-history"
 import { stageDeepLink } from "@/lib/deep-link"
 import { useAuth } from "@/components/auth-provider"
-import { mapCheckInventoryRowToUI } from "@/lib/otp-utils"
+import { mapCheckInventoryRowToUI, formatDateTime } from "@/lib/otp-utils"
 import { filterByAccess, crmNameOptionsFrom } from "@/lib/access"
 import { QrScanner, parseItemQr } from "@/components/qr-scanner"
 import { toast } from "@/components/ui/use-toast"
@@ -196,6 +196,10 @@ function clearDraft(orderId: string, username: string) {
 // this stage's own outcome columns are added in historyColumns below).
 const baseColumns = [
   { key: "actions", label: "Actions", searchable: false },
+  // Priority dropdown + Hold/Unhold, inline. Pending-side only (History drops it below).
+  { key: "actions2", label: "Actions 2", searchable: false },
+  { key: "holdBy", label: "Hold/Unhold By", searchable: true },
+  { key: "holdAt", label: "Hold/Unhold At", searchable: false },
   { key: "status", label: "Status", searchable: true },
   { key: "timestamp", label: "Timestamp", searchable: true },
   { key: "orderNo", label: "Order No.", searchable: true },
@@ -261,6 +265,9 @@ function visibleFirst<T extends { key: string }>(cols: T[]): T[] {
   return [...shown, ...cols.filter((c) => !DEFAULT_VISIBLE_COLUMNS.has(c.key))]
 }
 const pendingColumns = visibleFirst(plannedActualFirst(baseColumns.filter((col) => !PENDING_REMOVED.has(col.key))))
+// "Actions 2" stays hidden by default but sits right after "Actions" once enabled.
+pendingColumns.splice(pendingColumns.findIndex((c) => c.key === "actions2"), 1)
+pendingColumns.splice(1, 0, baseColumns.find((c) => c.key === "actions2")!)
 
 // Pending sub-tabs, by the (stored) scan type. "repeat" is shown to users as "Partial".
 const PENDING_TABS = [
@@ -268,6 +275,7 @@ const PENDING_TABS = [
   { id: "partial", label: "Partial", scanType: "repeat" },
   { id: "updated", label: "Updated", scanType: "updated" },
 ] as const
+// "hold" (On-Hold) shows the same pending rows, just the held ones.
 const isPendingTab = (tab: string) => tab !== "history"
 
 // Column visibility + the mobile controls toggle are remembered per user in this browser's localStorage.
@@ -289,7 +297,7 @@ const historyColumns = visibleFirst(plannedActualFirst([
   { key: "historyEdit", label: "Edit", searchable: false },
   { key: "preInvoiceStatus", label: "Pre-Invoice", searchable: false },
   ...baseColumns
-    .filter((col) => col.key !== "actions")
+    .filter((col) => col.key !== "actions" && col.key !== "actions2")
     .flatMap((col) => (col.key === "itemList" ? [col, { key: "itemsPacked", label: "Items Packed", searchable: false }] : [col])),
   { key: "availabilityStatus", label: "Availability Status", searchable: true },
   { key: "inventoryRemarks", label: "Remarks", searchable: true },
@@ -471,6 +479,40 @@ export default function CheckInventoryPage() {
       .catch((err) => console.error("Failed to load sub-godown options:", err))
   }, [])
 
+  // Hold / unhold / priority of an order. The server stamps who did it; the row is updated in place.
+  const [holdBusy, setHoldBusy] = useState<Set<string>>(new Set())
+  const updateHoldPriority = async (order: any, action: "hold" | "unhold" | "priority", priority?: "high" | "low") => {
+    if (holdBusy.has(order.orderId)) return
+    setHoldBusy((p) => new Set(p).add(order.orderId))
+    try {
+      const res = await fetch("/api/otp-supabase/packing-list", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderId: order.orderId, action, priority }),
+      })
+      const json = await res.json()
+      if (!json.success) throw new Error(json.error || "Update failed")
+      const d = json.data
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.orderId === order.orderId ? { ...o, isHold: d.is_hold, priority: d.priority, holdBy: d.hold_by || "", holdAt: formatDateTime(d.hold_at) } : o
+        )
+      )
+      toast({
+        title: action === "hold" ? "Order on hold" : action === "unhold" ? "Order unheld" : `Priority set to ${priority === "high" ? "High" : "Low"}`,
+        description: `Order ${order.orderNo}`,
+      })
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" })
+    } finally {
+      setHoldBusy((p) => {
+        const n = new Set(p)
+        n.delete(order.orderId)
+        return n
+      })
+    }
+  }
+
   // Fetch pending orders from Supabase API
   const fetchOrders = async () => {
     setLoading(true)
@@ -547,13 +589,20 @@ export default function CheckInventoryPage() {
 
   // Filter orders based on status (pre-filtered by fetchOrders)
   // Each pending sub-tab shows one kind of wave: New / Partial (stored as "repeat") / Updated.
+  // Held orders leave New / Partial / Updated and show only in On-Hold.
   const pendingCounts = useMemo(
-    () => Object.fromEntries(PENDING_TABS.map((t) => [t.id, filteredOrders.filter((o) => o.scanType === t.scanType).length])) as Record<string, number>,
+    () =>
+      ({
+        ...Object.fromEntries(PENDING_TABS.map((t) => [t.id, filteredOrders.filter((o) => !o.isHold && o.scanType === t.scanType).length])),
+        hold: filteredOrders.filter((o) => o.isHold).length,
+      }) as Record<string, number>,
     [filteredOrders]
   )
   const pendingOrders = useMemo(() => {
     const tab = PENDING_TABS.find((t) => t.id === currentTab)
-    return tab ? filteredOrders.filter((o) => o.scanType === tab.scanType) : filteredOrders
+    const rows = currentTab === "hold" ? filteredOrders.filter((o) => o.isHold) : filteredOrders.filter((o) => !o.isHold && (!tab || o.scanType === tab.scanType))
+    // High priority first; the sort is stable, so the existing order is kept inside each group.
+    return [...rows].sort((a, b) => Number(b.priority === "high") - Number(a.priority === "high"))
   }, [filteredOrders, currentTab])
 
   const crmNameOptions = useMemo(
@@ -594,6 +643,7 @@ export default function CheckInventoryPage() {
     () => [
       ...PENDING_TABS.map((t) => ({ id: t.id as string, label: t.label, count: pendingCounts[t.id] })),
       { id: "history", label: "History", count: processedTotal },
+      { id: "hold", label: "On-Hold", count: pendingCounts.hold },
     ],
     [pendingCounts, processedTotal]
   )
@@ -638,6 +688,7 @@ export default function CheckInventoryPage() {
   const getColumnMinWidth = (key: string) => {
     switch (key) {
       case "actions": return "120px"
+      case "actions2": return "190px"
       case "itemList": return "130px"
       case "itemsPacked": return "130px"
       case "orderNo": return "120px"
@@ -1321,10 +1372,40 @@ export default function CheckInventoryPage() {
 
     switch (columnKey) {
       case "actions":
-        return (
+        return currentTab === "hold" ? (
+          <Button size="sm" variant="outline" disabled={holdBusy.has(order.orderId)} onClick={() => updateHoldPriority(order, "unhold")}>
+            {holdBusy.has(order.orderId) && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}Unhold
+          </Button>
+        ) : (
           <Button size="sm" onClick={() => handleProcess(order)}>
             Process
           </Button>
+        )
+      case "actions2":
+        return (
+          <div className="flex flex-nowrap items-center gap-1.5 whitespace-nowrap">
+            <Select value={order.priority} onValueChange={(v) => updateHoldPriority(order, "priority", v as "high" | "low")} disabled={order.isHold || holdBusy.has(order.orderId)}>
+              <SelectTrigger className="h-8 w-[84px] text-xs" aria-label="Priority">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="high">High</SelectItem>
+                <SelectItem value="low">Low</SelectItem>
+              </SelectContent>
+            </Select>
+            <span title={!order.isHold && order.priority === "high" ? "Set priority to Low before holding" : undefined}>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 text-xs"
+                disabled={(!order.isHold && order.priority === "high") || holdBusy.has(order.orderId)}
+                onClick={() => updateHoldPriority(order, order.isHold ? "unhold" : "hold")}
+              >
+                {holdBusy.has(order.orderId) && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
+                {order.isHold ? "Unhold" : "Hold"}
+              </Button>
+            </span>
+          </div>
         )
       case "quotationCopy":
       // return <Badge variant={value === "Available" ? "default" : "secondary"}>{value || "N/A"}</Badge>
@@ -1497,9 +1578,8 @@ export default function CheckInventoryPage() {
               search and buttons stay on a single row. */}
           <Popover>
             <PopoverTrigger asChild>
-              <Button variant="outline" size="sm" className="h-9 gap-1.5 text-xs font-medium border-input bg-card hover:bg-accent">
+              <Button variant="outline" size="sm" className="h-9 gap-1.5 text-xs font-medium border-input bg-card hover:bg-accent" aria-label="Filters" title="Filters">
                 <Filter className="h-3.5 w-3.5" />
-                <span>Filters</span>
                 {activeFilterCount > 0 && (
                   <span className="rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground">{activeFilterCount}</span>
                 )}
@@ -1550,9 +1630,8 @@ export default function CheckInventoryPage() {
           </Popover>
           <DropdownMenu onOpenChange={(open) => open && fetchNotifications()}>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" className="relative h-9 gap-1.5 text-xs font-medium border-input bg-card hover:bg-accent" aria-label="Notifications">
+              <Button variant="outline" size="sm" className="relative h-9 gap-1.5 text-xs font-medium border-input bg-card hover:bg-accent" aria-label="Edits" title="Edits">
                 <Bell className="h-3.5 w-3.5" />
-                <span>Edits</span>
                 {unreadCount > 0 && (
                   <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-destructive text-destructive-foreground text-[10px] font-bold flex items-center justify-center">
                     {unreadCount}
@@ -1593,6 +1672,7 @@ export default function CheckInventoryPage() {
           </Button>
 
           <ColumnSelector
+            iconOnly
             options={isPendingTab(currentTab) ? pendingColumns : historyColumns}
             visible={isPendingTab(currentTab) ? visiblePendingColumns : visibleHistoryColumns}
             onToggle={isPendingTab(currentTab) ? togglePendingColumn : toggleHistoryColumn}
@@ -1637,7 +1717,7 @@ export default function CheckInventoryPage() {
             renderRow={(order, index) => (
               <TableRow
                 key={order.inventoryId || `${order.orderId}-${order.scanType ?? ""}-${index}`}
-                className="hover:bg-secondary/50 transition-colors"
+                className={`transition-colors ${isPendingTab(currentTab) && order.priority === "high" ? "bg-destructive/10 hover:bg-destructive/15" : "hover:bg-secondary/50"}`}
               >
                 {activeColumns.map((column) => (
                   <TableCell key={column.key} className="px-3.5 py-2 text-xs text-foreground align-middle">
