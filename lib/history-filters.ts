@@ -96,10 +96,10 @@ export function applyHistoryFilters(query: AnyQuery, p: HistoryParams, spec: His
   return out
 }
 
-export function pageJson(data: any[] | null, count: number | null, p: HistoryParams, extra: Record<string, unknown> = {}) {
+export function pageJson(data: any[] | null, count: number | null, p: HistoryParams, extra: Record<string, unknown> = {}, headers?: Record<string, string>) {
   const rows = data || []
   const total = count ?? p.offset + rows.length
-  return NextResponse.json({ success: true, data: rows, total, page: p.page, pageSize: p.pageSize, ...extra })
+  return NextResponse.json({ success: true, data: rows, total, page: p.page, pageSize: p.pageSize, ...extra }, { headers })
 }
 
 // CRM dropdown options for the History tab: every CRM the caller may see across the

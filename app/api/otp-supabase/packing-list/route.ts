@@ -280,8 +280,9 @@ async function loadWaveLinks(supabase: Supa, inventoryIds: string[]) {
   // ~15KB URL and the request failed outright (History 500). A queue row can
   // match several chunks via merged_source_ids — dedupe by id.
   const queueById = new Map<string, any>()
-  for (let i = 0; i < inventoryIds.length; i += 40) {
-    const chunk = inventoryIds.slice(i, i + 40)
+  const chunks: string[][] = []
+  for (let i = 0; i < inventoryIds.length; i += 40) chunks.push(inventoryIds.slice(i, i + 40))
+  await Promise.all(chunks.map(async (chunk) => {
     const idList = chunk.join(",")
     const [queueRes, indentRes, ledgerRes] = await Promise.all([
       supabase
@@ -304,7 +305,7 @@ async function loadWaveLinks(supabase: Supa, inventoryIds: string[]) {
     for (const q of queueRes.data || []) queueById.set(q.id, q)
     for (const i of indentRes.data || []) links.get(i.check_inventory_id)?.indents.push(i)
     for (const l of ledgerRes.data || []) links.get(l.check_inventory_id)?.ledgers.push(l)
-  }
+  }))
   for (const q of queueById.values()) {
     for (const id of new Set([q.source_id, ...(q.merged_source_ids || [])])) links.get(id)?.queues.push(q)
   }
@@ -394,27 +395,24 @@ export async function GET(request: Request) {
         return NextResponse.json({ success: false, error: "History requires ?page=" }, { status: 400 })
       }
       const hp = parseHistoryParams(searchParams, ["availability", "editable"], await requestAccess(request))
-      const { data: inventoryRows, error, count } = (await applyHistoryFilters(
+      // The CRM dropdown facet (page 1 only, scans the whole view) does not depend on the page rows -> start it now.
+      const facetPromise = timer.time("facet", crmFacet(supabase, "otp_v_check_inventory_history", hp))
+      facetPromise.catch(() => {}) // avoid an unhandled rejection if an earlier step throws first; awaited below otherwise
+      const { data: inventoryRows, error, count } = (await timer.time("page", applyHistoryFilters(
         supabase.from("otp_v_check_inventory_history").select("*", { count: "exact" }),
         hp,
         { extraEq: { availability: "availability_status", editable: "is_editable" } }
       )
         .order("created_at", { ascending: false })
         .order("id")
-        .range(hp.offset, hp.to)) as { data: any[] | null; error: { message: string } | null; count: number | null }
+        .range(hp.offset, hp.to))) as { data: any[] | null; error: { message: string } | null; count: number | null }
 
       if (error) throw error
 
       const orderIds = (inventoryRows || []).map((r: any) => r.order_id).filter(Boolean)
-      let acceptanceMap = new Map<string, any>()
-      if (orderIds.length > 0) {
-        const { data: acceptanceRows, error: acceptanceError } = await supabase
-          .from("otp_orders_acceptable")
-          .select("*")
-          .in("order_id", orderIds)
-        if (acceptanceError) throw acceptanceError
-        acceptanceMap = new Map((acceptanceRows || []).map((a: any) => [a.order_id, a]))
-      }
+      const acceptancePromise = orderIds.length
+        ? supabase.from("otp_orders_acceptable").select("*").in("order_id", orderIds)
+        : Promise.resolve({ data: [] as any[], error: null })
 
       // One reconciliation check per unique order (not per history row —
       // the same order can have many past scan attempts) to flag any whose
@@ -425,10 +423,15 @@ export async function GET(request: Request) {
       const orderById = new Map((inventoryRows || []).map((r: any) => [r.order_id, r.order]))
       const overResolvedByOrder = new Map<string, string[]>()
       const deltaByOrder = new Map<string, Map<string, number>>()
-      const [accounted, waveLinks] = await Promise.all([
+      // Independent lookups keyed by this page: run together (enrich fills item_code on order.items in place).
+      const [accounted, waveLinks, acceptanceRes] = await timer.time("lookups", Promise.all([
         loadAccounted(supabase, uniqueOrderIds as string[]),
         loadWaveLinks(supabase, (inventoryRows || []).map((r: any) => r.id)),
-      ])
+        acceptancePromise,
+        enrichOrderItemsWithCode(supabase, inventoryRows || []),
+      ]))
+      if (acceptanceRes.error) throw acceptanceRes.error
+      const acceptanceMap = new Map((acceptanceRes.data || []).map((a: any) => [a.order_id, a]))
       for (const oid of uniqueOrderIds as string[]) {
         const diffs = diffsFor(accounted.get(oid), orderById.get(oid)?.items || [])
         deltaByOrder.set(oid, new Map(diffs.map((d) => [nameKey(d.name), d.delta])))
@@ -456,9 +459,8 @@ export async function GET(request: Request) {
           preInvoiceStatus: preInvoiceStatusOf(link),
         }
       })
-      await enrichOrderItemsWithCode(supabase, shaped)
 
-      return pageJson(shaped, count, hp, await crmFacet(supabase, "otp_v_check_inventory_history", hp))
+      return pageJson(shaped, count, hp, await facetPromise, timer.headers())
     }
 
     // Pending — everything below is a handful of requests, run in parallel (Database/90):
