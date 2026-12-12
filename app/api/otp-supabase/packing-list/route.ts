@@ -5,6 +5,7 @@ import { syncWaveReservation } from "@/lib/ims-reservation"
 import { parseHistoryParams, applyHistoryFilters, pageJson , crmFacet } from "@/lib/history-filters"
 import { requestAccess, scopeRowsByAccess } from "@/lib/request-access"
 import { fetchPackedByOrder } from "@/lib/packed-qty"
+import { createTimer } from "@/lib/server-timing"
 
 // otp_orders.items only carries {item_name, quantity} — it was populated
 // straight from lto_enquiry_items/lto_lead_items, neither of which track an
@@ -14,7 +15,9 @@ import { fetchPackedByOrder } from "@/lib/packed-qty"
 // database as otp_orders and does have one. Best-effort: an item_name with
 // no lto_items match just gets item_code: null and falls back to name
 // matching in the UI.
-async function enrichOrderItemsWithCode(supabase: ReturnType<typeof getSupabaseAdmin>, rows: any[]) {
+// `renameRows` (lto_item_renames: item_code, old_name, new_name) can be passed in when the caller already
+// loaded the table, saving one sequential round trip.
+async function enrichOrderItemsWithCode(supabase: ReturnType<typeof getSupabaseAdmin>, rows: any[], renameRows?: any[]) {
   const allNames = new Set<string>()
   for (const r of rows) {
     for (const it of r.order?.items || []) {
@@ -36,7 +39,7 @@ async function enrichOrderItemsWithCode(supabase: ReturnType<typeof getSupabaseA
     (masterItems || []).map((m: any) => [(m.item_name || "").trim().toLowerCase(), m.item_code])
   )
   // Orders created before an lto_items rename still carry the old name — resolve those codes too.
-  const { data: renamed } = await supabase.from("lto_item_renames").select("item_code, old_name").in("old_name", nameList.slice(0, 500))
+  const renamed = renameRows ?? (await supabase.from("lto_item_renames").select("item_code, old_name").in("old_name", nameList.slice(0, 500))).data
   for (const r of renamed || []) {
     const k = (r.old_name || "").trim().toLowerCase()
     if (!codeByName.has(k)) codeByName.set(k, r.item_code)
@@ -380,6 +383,7 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url)
     const status = searchParams.get("status") // "pending" | "history"
     const supabase = getSupabaseAdmin()
+    const timer = createTimer()
 
     if (status === "history") {
       // History is server-paged only (?page=): search / CRM / availability / only-editable /
@@ -464,23 +468,25 @@ export async function GET(request: Request) {
     //   * the quotation-drift reconciliation of EVERY scanned order, done in SQL
     //     (otp_packing_list_drift) — only the few orders whose live items differ come back,
     //   * the caller's access.
-    const [releasedStockByName, newRows, ledgerRows, driftRes, access] = await Promise.all([
-      fetchOpenReleasedStockByName(supabase),
-      fetchAll(() =>
+    const [releasedStockByName, newRows, ledgerRows, driftRes, access, renameRes] = await Promise.all([
+      timer.time("released", fetchOpenReleasedStockByName(supabase)),
+      timer.time("new_view", fetchAll(() =>
         supabase.from("otp_v_check_inventory_new_pending").select("*").order("created_at", { ascending: false }).order("id")
-      ),
+      )),
       // --- "repeat" rows: orders with an outstanding otp_check_inventory_shortage
       // ledger (created once Indent Creation's Material Received is answered).
-      fetchAll(() =>
+      timer.time("ledger", fetchAll(() =>
         supabase
           .from("otp_check_inventory_shortage")
           .select("*, order:otp_orders(*)")
           .eq("status", "pending")
           .order("created_at", { ascending: false })
           .order("id")
-      ),
-      supabase.rpc("otp_packing_list_drift"),
-      requestAccess(request),
+      )),
+      timer.time("drift_rpc", supabase.rpc("otp_packing_list_drift")),
+      timer.time("access", requestAccess(request)),
+      // Whole (small) rename table: feeds both the item_code lookup and nameAliases below.
+      timer.time("renames", supabase.from("lto_item_renames").select("item_code, old_name, new_name")),
     ])
     if (driftRes.error) throw driftRes.error
     const driftByOrder = new Map<string, { name: string; delta: number }[]>(
@@ -517,11 +523,11 @@ export async function GET(request: Request) {
       .filter(([oid, diffs]) => !repeatSet.has(oid) && diffs.some((d) => d.delta > 0))
       .map(([oid]) => oid)
 
-    const [repeatAcceptanceRows, updatedOrders, updatedAcceptanceRows] = await Promise.all([
+    const [repeatAcceptanceRows, updatedOrders, updatedAcceptanceRows] = await timer.time("followups", Promise.all([
       fetchByIds(repeatOrderIds, (chunk) => supabase.from("otp_orders_acceptable").select("*").in("order_id", chunk)),
       fetchByIds(updatedOrderIds, (chunk) => supabase.from("otp_orders").select("*").in("id", chunk)),
       fetchByIds(updatedOrderIds, (chunk) => supabase.from("otp_orders_acceptable").select("*").in("order_id", chunk)),
-    ])
+    ]))
     const acceptanceByOrder = new Map(repeatAcceptanceRows.map((a: any) => [a.order_id, a]))
 
     const repeatShaped = repeatOrderIds.map((orderId) => {
@@ -588,12 +594,14 @@ export async function GET(request: Request) {
     }))
 
     const shaped: any[] = [...newShaped, ...repeatShaped, ...updatedShaped]
-    await enrichOrderItemsWithCode(supabase, shaped)
-
     // Already-packed qty per item across every earlier wave of the order (Process form reference).
     // "new" orders have no wave yet, so only partial / updated orders are looked up.
+    // Independent of the item-code lookup -> run together.
     const packedOrderIds = Array.from(new Set([...repeatShaped, ...updatedShaped].map((r: any) => r.order?.id).filter(Boolean)))
-    const packedByOrder = await fetchPackedByOrder(supabase, packedOrderIds as string[])
+    const [, packedByOrder] = await timer.time("enrich_packed", Promise.all([
+      enrichOrderItemsWithCode(supabase, shaped, renameRes.data || []),
+      fetchPackedByOrder(supabase, packedOrderIds as string[]),
+    ]))
     for (const row of shaped) row.packedByName = packedByOrder.get(row.order?.id) || {}
 
     // Backfill item codes for any shortageItems entry still missing one
@@ -608,11 +616,10 @@ export async function GET(request: Request) {
 
     // Items renamed in lto_items (Tally names): old and new name are the same item. The page uses
     // this to match a scanned QR / order item whichever name either side carries.
-    const { data: renameRows } = await supabase.from("lto_item_renames").select("old_name, new_name")
     const nameAliases: Record<string, string> = {}
-    for (const r of renameRows || []) nameAliases[nameKey(r.old_name)] = nameKey(r.new_name)
+    for (const r of renameRes.data || []) nameAliases[nameKey(r.old_name)] = nameKey(r.new_name)
 
-    return NextResponse.json({ success: true, data: scopeRowsByAccess(shaped, access), nameAliases })
+    return NextResponse.json({ success: true, data: scopeRowsByAccess(shaped, access), nameAliases }, { headers: timer.headers() })
   } catch (err: any) {
     console.error("GET /api/otp-supabase/packing-list exception:", err)
     return NextResponse.json({ success: false, error: err.message }, { status: 500 })

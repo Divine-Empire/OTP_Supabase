@@ -24,7 +24,8 @@ export async function GET(request: Request) {
     const { data, error } = await query
     if (error) throw error
 
-    return NextResponse.json({ success: true, data: data || [] })
+    // Option lists change rarely (Settings > Dropdown): let the browser reuse them for 60 s.
+    return NextResponse.json({ success: true, data: data || [] }, { headers: { "Cache-Control": "private, max-age=60, stale-while-revalidate=120" } })
   } catch (err: any) {
     console.error("GET /api/otp-supabase/dropdowns exception:", err)
     return NextResponse.json({ success: false, error: err.message }, { status: 500 })
