@@ -475,6 +475,7 @@ export function mapCheckInventoryRowToUI(row: any): any {
     // and the wave's own recorded items (with the quotation-adjusted
     // suggested_ordered_qty) for the edit dialog — see packing-list/route.ts.
     editable: !!row.editable,
+    editRequest: row.editRequest || null,
     preInvoiceStatus: row.preInvoiceStatus || "",
     inventoryId: inventory?.id || "",
     inventoryItems: inventory?.items || [],
@@ -555,6 +556,9 @@ export function mapPreInvoiceRowToUI(row: any): any {
     createdBy: row.created_by || "",
     invoicedAt: formatDateTime(row.invoiced_at),
     status: row.status || "",
+    // CRM edit request waiting for Packing List: the wave is locked until it is applied (or withdrawn).
+    editRequest: row.edit_request || null,
+    editStatus: row.edit_request ? "Waiting for Updation" : "",
 
     calibrationRequired: row.calibration_required === true ? "YES" : row.calibration_required === false ? "NO" : "",
     calibrationType: row.calibration_type || "",

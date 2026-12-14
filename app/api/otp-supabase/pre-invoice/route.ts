@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server"
-import { consumeWaveReservation, syncWaveReservation } from "@/lib/ims-reservation"
+import { consumeWaveReservation } from "@/lib/ims-reservation"
 import { getSupabaseAdmin } from "@/lib/supabase"
 import { parseHistoryParams, applyHistoryFilters, pageJson , crmFacet } from "@/lib/history-filters"
 import { requestAccess, scopeRowsByAccess } from "@/lib/request-access"
@@ -18,45 +18,6 @@ function sumQtyByName(rows: { item_name?: string; qty?: number }[]): Map<string,
     totals.set(key, (totals.get(key) || 0) + (Number(r.qty) || 0))
   }
   return totals
-}
-
-// Qty can be reduced below what Packing List queued (e.g. ship less now,
-// after a client call) — see Database/55_otp_released_stock.sql. Diffs the
-// row's own pre-edit items (not the live order) per item name; every
-// reduced name needs a reason, and becomes an otp_released_stock row so the
-// freed qty is never silently lost. Shared by POST (Process) and PATCH
-// (Edit Items) so both enforce the same rule.
-function computeReleases(
-  originalItems: { item_name?: string; item_code?: string; qty?: number }[],
-  submittedItems: { item_name?: string; qty?: number }[],
-  reductionReasons: Record<string, string> | undefined,
-  ctx: { orderId: string; queueId: string; createdBy?: string }
-): { missingReasons: string[]; releaseRows: any[] } {
-  const originalTotals = sumQtyByName(originalItems)
-  const submittedTotals = sumQtyByName(submittedItems)
-  const missingReasons: string[] = []
-  const releaseRows: any[] = []
-  for (const [key, originalQty] of originalTotals.entries()) {
-    const delta = originalQty - (submittedTotals.get(key) || 0)
-    if (delta <= 0) continue
-    const reason = reductionReasons?.[key]
-    if (!reason || !reason.trim()) {
-      missingReasons.push(key)
-      continue
-    }
-    const src = originalItems.find((it) => nameKey(it.item_name) === key)
-    releaseRows.push({
-      item_name: src?.item_name || key,
-      item_code: src?.item_code || null,
-      qty_released: delta,
-      qty_remaining: delta,
-      source_order_id: ctx.orderId,
-      source_queue_id: ctx.queueId,
-      reason: reason.trim(),
-      released_by: ctx.createdBy || null,
-    })
-  }
-  return { missingReasons, releaseRows }
 }
 
 // Stage — Pre-Invoice.
@@ -161,7 +122,6 @@ export async function POST(request: Request) {
       remarks,
       paymentMode,
       DeliveryNoteForInvoiceRequired,
-      reductionReasons,
     } = body as {
       id: string
       items?: { item_code: string; item_name: string; qty: number; serial_no?: string }[]
@@ -180,7 +140,6 @@ export async function POST(request: Request) {
       remarks?: string
       paymentMode?: string
       DeliveryNoteForInvoiceRequired?: "YES" | "NO" | ""
-      reductionReasons?: Record<string, string> // nameKey -> reason, required for any item_name reduced below its queued qty
       mergeIds?: string[] // other pending waves of the same order, billed together with `id` (see otp_merge_queue_waves)
     }
     const mergeIds = (body.mergeIds || []).filter((m: string) => m && m !== id)
@@ -210,7 +169,7 @@ export async function POST(request: Request) {
     // Validate everything before merging — the merge itself can't be undone.
     const { data: waveRows, error: waveError } = await supabase
       .from("otp_pre_invoice_queue")
-      .select("id, items, order_id, status")
+      .select("id, items, order_id, status, edit_request")
       .in("id", [id, ...mergeIds])
     if (waveError) throw waveError
     const primaryRow = (waveRows || []).find((r: any) => r.id === id)
@@ -225,6 +184,19 @@ export async function POST(request: Request) {
         { success: false, error: "Selected waves must all be pending and belong to the same order" },
         { status: 400 }
       )
+    }
+
+    // A CRM edit request is waiting for Packing List to apply it; qty can't be cut here (only via Request Edit).
+    if ((waveRows || []).some((r: any) => r.edit_request)) {
+      return NextResponse.json({ success: false, error: "This wave is waiting for the Packing List update (CRM edit request) and can't be processed yet" }, { status: 409 })
+    }
+    if (items) {
+      const sent = sumQtyByName(items)
+      for (const [key, queued] of sumQtyByName((waveRows || []).flatMap((r: any) => r.items || []))) {
+        if ((sent.get(key) || 0) < queued) {
+          return NextResponse.json({ success: false, error: `${key}: qty can't be reduced while processing — use Request Edit` }, { status: 400 })
+        }
+      }
     }
 
     // Billing / Shipping Address are snapshotted from the order here (not trusted from the browser), so a
@@ -246,23 +218,6 @@ export async function POST(request: Request) {
       }
     }
 
-    let releaseRows: any[] = []
-    if (items) {
-      const originalItems = (waveRows || []).flatMap((r: any) => r.items || [])
-      const result = computeReleases(originalItems, items, reductionReasons, {
-        orderId: primaryRow.order_id,
-        queueId: id,
-        createdBy: actorName ?? undefined,
-      })
-      if (result.missingReasons.length > 0) {
-        return NextResponse.json(
-          { success: false, error: `Reason required for reduced qty on: ${result.missingReasons.join(", ")}` },
-          { status: 400 }
-        )
-      }
-      releaseRows = result.releaseRows
-    }
-
     if (mergeIds.length > 0) {
       const { error: mergeError } = await supabase.rpc("otp_merge_queue_waves", {
         p_primary: id,
@@ -270,11 +225,6 @@ export async function POST(request: Request) {
         p_stage: "pre_invoice",
       })
       if (mergeError) throw mergeError
-    }
-
-    if (releaseRows.length > 0) {
-      const { error: releaseError } = await supabase.from("otp_released_stock").insert(releaseRows)
-      if (releaseError) throw releaseError
     }
 
     // Delivery Note (Inv.) is now a user choice made right here in the Process
@@ -345,87 +295,103 @@ export async function POST(request: Request) {
   }
 }
 
-// Edit Items on a still-pending wave (e.g. by CRM), without processing it.
-// Reduce-only: can't bill more than Packing List actually found. Same
-// reason + released-stock rule as Process (computeReleases). Once the wave
-// is processed it leaves Pending, so this naturally stops applying.
+// CRM "Request Edit" on a still-pending wave: asks Packing List to change this wave's qty (cut or raise). It only
+// records the request, locks the wave (Process / a second request are refused) and notifies Packing List; the qty
+// itself changes when the warehouse applies it in Packing List History (packing-list PATCH), which unlocks the wave.
+// action "withdraw" cancels a request nobody has applied yet.
 export async function PATCH(request: Request) {
   try {
     const { actorName } = await requestAccess(request)
-    const { id, items, reductionReasons } = (await request.json()) as {
+    const { id, action, items } = (await request.json()) as {
       id: string
-      items: { item_name: string; qty: number }[]
-      reductionReasons?: Record<string, string>
+      action?: "request" | "withdraw"
+      items?: { item_name: string; qty: number; reason?: string }[]
     }
-    if (!id || !Array.isArray(items)) {
-      return NextResponse.json({ success: false, error: "Missing id or items" }, { status: 400 })
+    if (!id || (action !== "request" && action !== "withdraw")) {
+      return NextResponse.json({ success: false, error: "Missing id or invalid action" }, { status: 400 })
     }
 
     const supabase = getSupabaseAdmin()
     const { data: row, error: rowError } = await supabase
       .from("otp_pre_invoice_queue")
-      .select("items, order_id")
+      .select("items, order_id, source_id, edit_request, order:otp_orders(order_no, crm_name)")
       .eq("id", id)
       .eq("status", "pending")
       .maybeSingle()
     if (rowError) throw rowError
     if (!row) return NextResponse.json({ success: false, error: "Queue row not found or already processed" }, { status: 404 })
 
-    const original = (row.items || []) as any[]
-    const originalTotals = sumQtyByName(original)
-    const submittedTotals = sumQtyByName(items)
-    for (const [key, qty] of submittedTotals) {
-      if (!Number.isInteger(qty) || qty < 0) {
-        return NextResponse.json({ success: false, error: `${key}: qty must be a whole number, 0 or more` }, { status: 400 })
-      }
-      if (qty > (originalTotals.get(key) ?? 0)) {
-        return NextResponse.json(
-          { success: false, error: `${key}: can't increase above what Packing List queued (${originalTotals.get(key) ?? 0})` },
-          { status: 400 }
-        )
-      }
-    }
-
-    const { missingReasons, releaseRows } = computeReleases(original, items, reductionReasons, {
-      orderId: row.order_id,
-      queueId: id,
-      createdBy: actorName ?? undefined,
-    })
-    if (missingReasons.length > 0) {
-      return NextResponse.json(
-        { success: false, error: `Reason required for reduced qty on: ${missingReasons.join(", ")}` },
-        { status: 400 }
-      )
-    }
-    if (releaseRows.length === 0) return NextResponse.json({ success: true, changed: false })
-
-    // Spread each name's new total back over its original entries in order
-    // (a pending wave normally has one entry per name), trimming serials.
-    const remaining = new Map(originalTotals)
-    for (const [key] of originalTotals) remaining.set(key, submittedTotals.get(key) ?? (originalTotals.get(key) || 0))
-    const newItems = original
-      .map((it) => {
-        const key = nameKey(it.item_name)
-        const qty = Math.min(Number(it.qty) || 0, remaining.get(key) || 0)
-        remaining.set(key, (remaining.get(key) || 0) - qty)
-        return { ...it, qty, serials: (it.serials || []).slice(0, qty) }
+    const order = row.order as any
+    const label = `${order?.order_no || "Order"}${order?.crm_name ? ` (${order.crm_name})` : ""}`
+    const notify = (kind: string, message: string, changes: any[] = []) =>
+      supabase.from("otp_notifications").insert({
+        stage: "packing-list",
+        kind,
+        order_id: row.order_id,
+        order_no: order?.order_no || null,
+        crm_name: order?.crm_name || null,
+        queue_id: id,
+        inventory_id: row.source_id,
+        message,
+        changes,
+        created_by: actorName,
       })
-      .filter((it) => it.qty > 0)
 
-    const { error: releaseError } = await supabase.from("otp_released_stock").insert(releaseRows)
-    if (releaseError) throw releaseError
+    if (action === "withdraw") {
+      if (!row.edit_request) return NextResponse.json({ success: true, changed: false })
+      const { error } = await supabase.from("otp_pre_invoice_queue").update({ edit_request: null }).eq("id", id).eq("status", "pending")
+      if (error) throw error
+      const { error: notifyError } = await notify("withdrawn", `${label} — CRM withdrew the Packing List edit request`)
+      if (notifyError) throw notifyError
+      return NextResponse.json({ success: true, changed: true })
+    }
 
-    // Emptied wave -> 'cancelled' with no items rather than deleted: the
-    // released-stock rows just inserted point at it (ON DELETE CASCADE).
-    const { error: updateError } = await supabase
+    if (row.edit_request) {
+      return NextResponse.json({ success: false, error: "An edit request is already waiting for Packing List" }, { status: 409 })
+    }
+
+    // A raise can't go past this wave's ordered qty...
+    const queued = sumQtyByName(row.items || [])
+    const { data: inv, error: invError } = await supabase.from("otp_check_inventory").select("items").eq("id", row.source_id).maybeSingle()
+    if (invError) throw invError
+    // ...plus whatever an earlier cut on this order freed and nobody has taken yet (so a cut can be reverted).
+    const { data: freed, error: freedError } = await supabase
+      .from("otp_released_stock").select("item_name, qty_remaining").eq("from_edit_request", true).eq("source_order_id", row.order_id).gt("qty_remaining", 0)
+    if (freedError) throw freedError
+    const orderedByName = new Map<string, number>(((inv?.items || []) as any[]).map((it) => [nameKey(it.item_name), Number(it.ordered_qty) || 0]))
+    for (const f of freed || []) orderedByName.set(nameKey(f.item_name), (orderedByName.get(nameKey(f.item_name)) || 0) + Number(f.qty_remaining))
+
+    const changed: { item_name: string; from_qty: number; to_qty: number; reason: string }[] = []
+    for (const it of items || []) {
+      const key = nameKey(it.item_name)
+      const from = queued.get(key)
+      const to = Number(it.qty)
+      if (from === undefined) return NextResponse.json({ success: false, error: `${it.item_name}: not in this wave` }, { status: 400 })
+      if (!Number.isInteger(to) || to < 0) {
+        return NextResponse.json({ success: false, error: `${it.item_name}: qty must be a whole number, 0 or more` }, { status: 400 })
+      }
+      if (to === from) continue
+      if (to > (orderedByName.get(key) ?? from)) {
+        return NextResponse.json({ success: false, error: `${it.item_name}: can't exceed the ordered qty (${orderedByName.get(key) ?? from})` }, { status: 400 })
+      }
+      if (!it.reason?.trim()) return NextResponse.json({ success: false, error: `${it.item_name}: a reason is required` }, { status: 400 })
+      changed.push({ item_name: it.item_name, from_qty: from, to_qty: to, reason: it.reason.trim() })
+    }
+    if (changed.length === 0) return NextResponse.json({ success: false, error: "No qty was changed" }, { status: 400 })
+
+    const { error } = await supabase
       .from("otp_pre_invoice_queue")
-      .update(newItems.length === 0 ? { items: [], status: "cancelled" } : { items: newItems })
+      .update({ edit_request: { items: changed, requested_by: actorName, requested_at: new Date().toISOString() } })
       .eq("id", id)
       .eq("status", "pending")
-    if (updateError) throw updateError
-
-    // Qty reduced / wave emptied — IMS's reservation follows (shrinks or is released).
-    await syncWaveReservation(supabase, id)
+      .is("edit_request", null)
+    if (error) throw error
+    const { error: notifyError } = await notify(
+      "edit_request",
+      `${label} — CRM requested a Packing List edit`,
+      changed.map((c) => ({ item_name: c.item_name, scanned_before: c.from_qty, scanned_after: c.to_qty, reason: c.reason }))
+    )
+    if (notifyError) throw notifyError
 
     return NextResponse.json({ success: true, changed: true })
   } catch (err: any) {

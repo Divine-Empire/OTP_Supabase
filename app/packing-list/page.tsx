@@ -256,6 +256,16 @@ function ExpandableText({ value }: { value: any }) {
   )
 }
 
+// One-line description with "…"; click toggles the full text.
+function ClampedText({ text, className = "" }: { text: string; className?: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <p onClick={() => setOpen((o) => !o)} title={open ? "Click to collapse" : "Click to expand"} className={`cursor-pointer break-words ${open ? "whitespace-pre-wrap" : "truncate"} ${className}`}>
+      {text}
+    </p>
+  )
+}
+
 // Columns visible by default (desktop + mobile), in display order; everything else starts hidden and is
 // listed after them. The action columns (Process / Edit) always stay visible so rows remain usable.
 const DEFAULT_VISIBLE_ORDER = ["actions", "historyEdit", "planned", "orderNo", "quotationNo", "companyName", "shippingAddress", "quotationCopy"]
@@ -403,6 +413,8 @@ export default function CheckInventoryPage() {
   // History edit dialog
   const [editWave, setEditWave] = useState<any>(null)
   const [editScanned, setEditScanned] = useState<Record<string, string>>({})
+  const [removedSerials, setRemovedSerials] = useState<Record<string, string[]>>({}) // item_name -> serials of the units being cut
+  const [serialInput, setSerialInput] = useState<Record<string, string>>({})
 
   // Notifications (bell)
   const [notifications, setNotifications] = useState<any[]>([])
@@ -740,11 +752,36 @@ export default function CheckInventoryPage() {
     fetchNotifications()
   }
 
+  // The CRM's edit request (if any) decides what can change: only its items, prefilled with the requested qty.
+  const requestedItem = (order: any, name: string) =>
+    order?.editRequest?.items?.find((x: any) => x.item_name.trim().toLowerCase() === name.trim().toLowerCase())
+
   const handleOpenHistoryEdit = (order: any) => {
     setEditWave(order)
+    setRemovedSerials({})
+    setSerialInput({})
     setEditScanned(
-      Object.fromEntries((order.inventoryItems || []).map((it: any) => [it.item_name, String(it.scanned_qty ?? 0)]))
+      Object.fromEntries(
+        (order.inventoryItems || []).map((it: any) => [it.item_name, String(requestedItem(order, it.item_name)?.to_qty ?? it.scanned_qty ?? 0)])
+      )
     )
+  }
+
+  // Notification "Click to View": load that one wave (it may be on any History page) and open its edit form.
+  const openRequestedWave = async (n: any) => {
+    try {
+      const res = await fetch(`/api/otp-supabase/packing-list?status=history&page=1&inventoryId=${n.inventory_id}`)
+      const row = (await res.json()).data?.[0]
+      const wave = row && mapCheckInventoryRowToUI(row)
+      if (!wave?.editRequest) {
+        toast({ title: "Nothing to update", description: "This request was already applied or withdrawn." })
+        return
+      }
+      setOpenNotification(null)
+      handleOpenHistoryEdit(wave)
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" })
+    }
   }
 
   const handleSaveHistoryEdit = async () => {
@@ -758,6 +795,7 @@ export default function CheckInventoryPage() {
           inventoryId: editWave.inventoryId,
           editedBy: currentUser?.fullName || currentUser?.username || "Unknown",
           items: Object.entries(editScanned).map(([item_name, qty]) => ({ item_name, scanned_qty: Number(qty) })),
+          removedSerials,
         }),
       })
       const json = await res.json()
@@ -1752,7 +1790,7 @@ export default function CheckInventoryPage() {
         {/* Process Dialog — Scan -> Compare -> Preview/Edit -> Submit */}
         <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
           {/* Fits the phone screen: never wider than the viewport, no sideways scroll (which made the page zoom out of view). */}
-          <DialogContent className="w-[calc(100vw-1rem)] max-w-2xl max-h-[92dvh] overflow-y-auto overflow-x-hidden p-4 sm:p-6 [&>*]:min-w-0">
+          <DialogContent className="w-[calc(100vw-1rem)] max-w-2xl md:max-w-5xl max-h-[92dvh] overflow-y-auto overflow-x-hidden p-4 sm:p-6 [&>*]:min-w-0">
             <DialogHeader>
               <DialogTitle>{dialogStep === "scan" ? "Scan Items" : "Review & Confirm"}</DialogTitle>
               <DialogDescription>
@@ -1807,7 +1845,7 @@ export default function CheckInventoryPage() {
                             {summary.map((it, idx) => (
                               <div key={idx} className="space-y-1.5 p-2.5">
                                 <p className="break-words text-sm font-medium">{it.item_name}</p>
-                                {it.description && <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">{it.description}</p>}
+                                {it.description && <ClampedText text={it.description} className="text-xs text-muted-foreground" />}
                                 <div className="grid grid-cols-4 gap-1.5 text-center">
                                   <div className="rounded bg-muted/50 px-1 py-1">
                                     <p className="text-[10px] leading-tight text-muted-foreground">Original</p>
@@ -1849,7 +1887,7 @@ export default function CheckInventoryPage() {
                                     <TableCell className="text-right">{it.packed}</TableCell>
                                     <TableCell className={`text-right font-semibold ${it.remaining > 0 ? "text-amber-700" : "text-emerald-700"}`}>{it.remaining}</TableCell>
                                     <TableCell className="text-right">{renderFreeStock(it, "full")}</TableCell>
-                                    <TableCell className="whitespace-pre-wrap text-sm text-muted-foreground">{it.description || ""}</TableCell>
+                                    <TableCell className="max-w-[260px] text-sm text-muted-foreground">{it.description && <ClampedText text={it.description} />}</TableCell>
                                   </TableRow>
                                 ))}
                               </TableBody>
@@ -2391,14 +2429,15 @@ export default function CheckInventoryPage() {
           </DialogContent>
         </Dialog>
 
-        {/* History Edit Dialog */}
+        {/* History Edit Dialog: applies the CRM's edit request; read-only without one */}
         <Dialog open={!!editWave} onOpenChange={(open) => !open && setEditWave(null)}>
           <DialogContent className="w-[calc(100vw-1rem)] max-w-2xl max-h-[85dvh] flex flex-col overflow-hidden p-4 sm:p-6">
             <DialogHeader>
               <DialogTitle>Edit Packing List — {editWave?.orderNo}</DialogTitle>
               <DialogDescription>
-                Ordered qty follows the latest quotation. Change Scanned qty to what was actually packed — Pre-Invoice and
-                Indent Creation update automatically.
+                {editWave?.editRequest
+                  ? `Requested by ${editWave.editRequest.requested_by || "CRM"} on ${formatDateTime(editWave.editRequest.requested_at)}. Highlighted items can be changed; cut units go to released stock, raised units are taken from it.`
+                  : "CRM has not requested an edit for this Packing List, so the qty can't be changed."}
               </DialogDescription>
             </DialogHeader>
             <div className="flex-1 overflow-y-auto border rounded-md">
@@ -2412,37 +2451,76 @@ export default function CheckInventoryPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {(editWave?.inventoryItems || []).map((it: any) => {
-                    const ordered = Number(it.suggested_ordered_qty ?? it.ordered_qty) || 0
+                  {(editWave?.inventoryItems || []).flatMap((it: any) => {
+                    const req = requestedItem(editWave, it.item_name)
+                    const ordered = Number(it.ordered_qty) || 0
+                    const was = Number(it.scanned_qty) || 0
                     const scanned = Number(editScanned[it.item_name]) || 0
-                    const orderedChanged = ordered !== (Number(it.ordered_qty) || 0)
-                    const invalid = scanned < 0 || scanned > ordered || !Number.isInteger(scanned)
-                    return (
-                      <TableRow key={it.item_name}>
-                        <TableCell className="whitespace-normal">{it.item_name}</TableCell>
-                        <TableCell className="text-right">
-                          {orderedChanged ? (
-                            <span>
-                              <span className="line-through text-muted-foreground mr-1">{it.ordered_qty}</span>
-                              <span className="font-semibold text-destructive">{ordered}</span>
-                            </span>
-                          ) : (
-                            ordered
+                    const cap = Math.max(ordered, Number(req?.to_qty) || 0) // a reverted cut may go back above ordered (server re-checks)
+                    const invalid = scanned < 0 || scanned > cap || !Number.isInteger(scanned)
+                    const serials: string[] = it.serials || []
+                    // Units without a serial go first; each other cut unit must name its serial.
+                    const need = Math.max(0, was - scanned - Math.max(0, was - serials.length))
+                    const picked = removedSerials[it.item_name] || []
+                    const toggle = (sn: string) =>
+                      setRemovedSerials((p) => ({ ...p, [it.item_name]: picked.includes(sn) ? picked.filter((x) => x !== sn) : [...picked, sn] }))
+                    return [
+                      <TableRow key={it.item_name} className={req ? "bg-amber-50" : ""}>
+                        <TableCell className="whitespace-normal">
+                          {it.item_name}
+                          {req && (
+                            <p className="text-xs text-muted-foreground">
+                              CRM: {req.from_qty} → {req.to_qty} · {req.reason}
+                            </p>
                           )}
                         </TableCell>
+                        <TableCell className="text-right">{ordered}</TableCell>
                         <TableCell className="text-right">
                           <Input
                             type="number"
                             min={0}
-                            max={ordered}
+                            max={cap}
+                            disabled={!req}
                             className={`w-20 ml-auto text-right ${invalid ? "border-destructive text-destructive" : ""}`}
                             value={editScanned[it.item_name] ?? ""}
                             onChange={(e) => setEditScanned((prev) => ({ ...prev, [it.item_name]: e.target.value }))}
                           />
                         </TableCell>
                         <TableCell className="text-right">{Math.max(ordered - scanned, 0)}</TableCell>
-                      </TableRow>
-                    )
+                      </TableRow>,
+                      ...(req && need > 0
+                        ? [
+                            <TableRow key={`${it.item_name}-sn`} className="bg-amber-50">
+                              <TableCell colSpan={4} className="whitespace-normal space-y-2">
+                                <p className="text-xs font-medium">
+                                  Scan or type the serial of each unit being removed ({picked.length}/{need})
+                                </p>
+                                <Input
+                                  placeholder="Serial, then Enter"
+                                  className="h-8"
+                                  value={serialInput[it.item_name] || ""}
+                                  onChange={(e) => setSerialInput((p) => ({ ...p, [it.item_name]: e.target.value }))}
+                                  onKeyDown={(e) => {
+                                    if (e.key !== "Enter") return
+                                    e.preventDefault()
+                                    const sn = serials.find((x) => x.toLowerCase() === (serialInput[it.item_name] || "").trim().toLowerCase())
+                                    if (!sn) return toast({ title: "Unknown serial", description: "That serial is not in this Packing List.", variant: "destructive" })
+                                    if (!picked.includes(sn)) toggle(sn)
+                                    setSerialInput((p) => ({ ...p, [it.item_name]: "" }))
+                                  }}
+                                />
+                                <div className="flex flex-wrap gap-1.5">
+                                  {serials.map((sn) => (
+                                    <Badge key={sn} variant={picked.includes(sn) ? "destructive" : "outline"} className="cursor-pointer" onClick={() => toggle(sn)}>
+                                      {sn}
+                                    </Badge>
+                                  ))}
+                                </div>
+                              </TableCell>
+                            </TableRow>,
+                          ]
+                        : []),
+                    ]
                   })}
                 </TableBody>
               </Table>
@@ -2451,8 +2529,8 @@ export default function CheckInventoryPage() {
               <Button variant="outline" onClick={() => setEditWave(null)}>
                 Cancel
               </Button>
-              <Button onClick={handleSaveHistoryEdit} disabled={isSubmitting}>
-                {isSubmitting ? "Saving..." : "Save"}
+              <Button onClick={handleSaveHistoryEdit} disabled={isSubmitting || !editWave?.editRequest}>
+                {isSubmitting ? "Updating..." : "Update"}
               </Button>
             </div>
           </DialogContent>
@@ -2462,10 +2540,10 @@ export default function CheckInventoryPage() {
         <Dialog open={!!openNotification} onOpenChange={(open) => !open && setOpenNotification(null)}>
           <DialogContent className="w-[calc(100vw-1rem)] max-w-2xl max-h-[85dvh] flex flex-col overflow-hidden p-4 sm:p-6">
             <DialogHeader>
-              <DialogTitle className="pr-6 text-base sm:text-lg">{openNotification?.order_no} — Packing List changes</DialogTitle>
+              <DialogTitle className="pr-6 text-base sm:text-lg">{openNotification?.order_no} — {openNotification?.kind === "edit_request" ? "CRM edit request" : "Packing List changes"}</DialogTitle>
               <DialogDescription className="text-xs sm:text-sm">
                 {openNotification?.crm_name ? `CRM: ${openNotification.crm_name} · ` : ""}
-                Edited by {openNotification?.created_by || "—"} ·{" "}
+                {openNotification?.kind === "edit_request" ? "Requested" : "Edited"} by {openNotification?.created_by || "—"} ·{" "}
                 {openNotification ? new Date(openNotification.created_at).toLocaleString() : ""}
               </DialogDescription>
             </DialogHeader>
@@ -2474,9 +2552,9 @@ export default function CheckInventoryPage() {
                 <TableHeader className="sticky top-0 bg-background z-10">
                   <TableRow>
                     <TableHead className="h-9 px-2 text-xs sm:px-4 sm:text-sm">Item</TableHead>
-                    <TableHead className="h-9 w-14 px-1.5 text-right text-[11px] leading-tight whitespace-normal sm:w-auto sm:px-4 sm:text-sm sm:whitespace-nowrap">Prev. Packed</TableHead>
-                    <TableHead className="h-9 w-14 px-1.5 text-right text-[11px] leading-tight whitespace-normal sm:w-auto sm:px-4 sm:text-sm sm:whitespace-nowrap">Curr. Packed</TableHead>
-                    <TableHead className="h-9 w-14 px-1.5 text-right text-[11px] leading-tight whitespace-normal sm:w-auto sm:px-4 sm:text-sm sm:whitespace-nowrap">Net Shortage</TableHead>
+                    <TableHead className="h-9 w-14 px-1.5 text-right text-[11px] leading-tight whitespace-normal sm:w-auto sm:px-4 sm:text-sm sm:whitespace-nowrap">{openNotification?.kind === "edit_request" ? "Current" : "Prev. Packed"}</TableHead>
+                    <TableHead className="h-9 w-14 px-1.5 text-right text-[11px] leading-tight whitespace-normal sm:w-auto sm:px-4 sm:text-sm sm:whitespace-nowrap">{openNotification?.kind === "edit_request" ? "Requested" : "Curr. Packed"}</TableHead>
+                    <TableHead className="h-9 w-14 px-1.5 text-right text-[11px] leading-tight whitespace-normal sm:w-auto sm:px-4 sm:text-sm sm:whitespace-nowrap">{openNotification?.kind === "edit_request" ? "Reason" : "Net Shortage"}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -2485,13 +2563,18 @@ export default function CheckInventoryPage() {
                       <TableCell className="whitespace-normal break-words px-2 py-2 text-xs sm:px-4 sm:text-sm">{c.item_name}</TableCell>
                       <TableCell className="px-1.5 py-2 text-right text-xs sm:px-4 sm:text-sm">{c.scanned_before}</TableCell>
                       <TableCell className="px-1.5 py-2 text-right text-xs font-semibold sm:px-4 sm:text-sm">{c.scanned_after}</TableCell>
-                      <TableCell className="px-1.5 py-2 text-right text-xs font-semibold sm:px-4 sm:text-sm">{c.shortage_after}</TableCell>
+                      <TableCell className="px-1.5 py-2 text-right text-xs font-semibold sm:px-4 sm:text-sm">{openNotification?.kind === "edit_request" ? c.reason : c.shortage_after}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
               </Table>
             </div>
-            <div className="flex justify-end">
+            <div className="flex justify-end gap-2">
+              {openNotification?.kind === "edit_request" && (
+                <Button variant="outline" onClick={() => openRequestedWave(openNotification)}>
+                  Click to View
+                </Button>
+              )}
               <Button onClick={() => setOpenNotification(null)}>Close</Button>
             </div>
           </DialogContent>

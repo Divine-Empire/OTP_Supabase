@@ -24,6 +24,7 @@ import { plannedActualFirst } from "@/lib/stage-columns"
 // Column definitions for Pending tab
 const pendingColumns = plannedActualFirst([
   { key: "actions", label: "Actions", searchable: false },
+  { key: "editStatus", label: "Status", searchable: true },
   { key: "timestamp", label: "Timestamp", searchable: true },
   { key: "orderNo", label: "Order No.", searchable: true },
   { key: "quotationNo", label: "Quotation No.", searchable: true },
@@ -140,10 +141,6 @@ export default function PreInvoicePage() {
   const [paymentAttachmentFile, setPaymentAttachmentFile] = useState<File | null>(null)
   const [preInvoiceRemarks, setPreInvoiceRemarks] = useState("")
   const [items, setItems] = useState<PreInvoiceItemRow[]>([])
-  // Reason text per item_name (lowercase-trim key), required whenever that
-  // item's edited total drops below what Check Inventory originally queued
-  // — see Database/55_otp_released_stock.sql.
-  const [reductionReasons, setReductionReasons] = useState<Record<string, string>>({})
   const [selectedQueueIds, setSelectedQueueIds] = useState<string[]>([])
   const [editItemsOrder, setEditItemsOrder] = useState<any>(null)
   const [editItemsQty, setEditItemsQty] = useState<Record<string, string>>({})
@@ -259,7 +256,6 @@ export default function PreInvoicePage() {
     setPreInvoiceRemarks("")
     setPaymentMode(order.paymentMode || "")
     setItems(expandQueueItemsToRows(order.rawItems || []))
-    setReductionReasons({})
     setIsDialogOpen(true)
   }
 
@@ -356,9 +352,8 @@ export default function PreInvoicePage() {
       }
     }
 
-    const missingReasons = Array.from(reducedNames).filter((key) => !reductionReasons[key]?.trim())
-    if (missingReasons.length > 0) {
-      toast.error("Please enter a reason for every item whose qty was reduced below what was queued.")
+    if (reducedNames.size > 0) {
+      toast.error("Qty can't be reduced while processing. Restore it, or use Request Edit.")
       return
     }
 
@@ -415,7 +410,6 @@ export default function PreInvoicePage() {
           remarks: preInvoiceRemarks,
           paymentMode,
           DeliveryNoteForInvoiceRequired,
-          reductionReasons,
           mergeIds: selectedOrder.mergeIds || [],
         }),
       })
@@ -458,7 +452,8 @@ export default function PreInvoicePage() {
     })
   }
 
-  // Edit Items (pending only, reduce-only) — totals per item name
+  // Request Edit: CRM asks Packing List to cut or raise a pending wave's qty. The wave locks until the warehouse
+  // applies it (see packing-list PATCH); the qty itself isn't changed here.
   const openEditItems = (order: any) => {
     const totals: Record<string, number> = {}
     for (const it of order.rawItems || []) totals[it.item_name] = (totals[it.item_name] || 0) + (Number(it.qty) || 0)
@@ -466,37 +461,35 @@ export default function PreInvoicePage() {
     setEditItemsQty(Object.fromEntries(Object.entries(totals).map(([k, v]) => [k, String(v)])))
     setEditItemsReasons({})
   }
-  const editItemsReduced = editItemsOrder
-    ? Object.entries(editItemsOrder.originalTotals as Record<string, number>).filter(
-        ([name, orig]) => (Number(editItemsQty[name]) || 0) < orig
-      )
+  const editItemsChanged = editItemsOrder
+    ? Object.entries(editItemsOrder.originalTotals as Record<string, number>).filter(([name, orig]) => (Number(editItemsQty[name]) || 0) !== orig)
     : []
-  const handleSaveEditItems = async () => {
-    if (editItemsReduced.some(([name]) => !editItemsReasons[name.trim().toLowerCase()]?.trim())) {
-      toast.error("Please enter a reason for every item whose qty was reduced.")
-      return
-    }
+  const requestEdit = async (body: object, done: string) => {
     setIsSubmitting(true)
     try {
-      const res = await fetch("/api/otp-supabase/pre-invoice", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: editItemsOrder.queueId,
-          items: Object.entries(editItemsQty).map(([item_name, qty]) => ({ item_name, qty: Number(qty) })),
-          reductionReasons: editItemsReasons,
-          editedBy: currentUser?.fullName || currentUser?.username || "Unknown",
-        }),
-      })
+      const res = await fetch("/api/otp-supabase/pre-invoice", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       const json = await res.json()
       if (!json.success) throw new Error(json.error || "Update failed")
       setEditItemsOrder(null)
+      toast.success(done)
       await fetchOrders()
     } catch (err: any) {
       toast.error(`Error: ${err.message}`)
     } finally {
       setIsSubmitting(false)
     }
+  }
+  const handleSaveEditItems = () => {
+    if (editItemsChanged.length === 0) return toast.error("Change at least one qty.")
+    if (editItemsChanged.some(([name]) => !editItemsReasons[name]?.trim())) return toast.error("Please enter a reason for every changed item.")
+    requestEdit(
+      {
+        id: editItemsOrder.queueId,
+        action: "request",
+        items: editItemsChanged.map(([item_name]) => ({ item_name, qty: Number(editItemsQty[item_name]) || 0, reason: editItemsReasons[item_name] })),
+      },
+      "Edit requested. Packing List will update this wave."
+    )
   }
 
   const renderCellContent = (order: any, columnKey: string) => {
@@ -508,12 +501,13 @@ export default function PreInvoicePage() {
             <Checkbox
               aria-label="Select wave for combined billing"
               checked={selectedQueueIds.includes(order.queueId)}
-              disabled={!!selectedOrderId && selectedOrderId !== order.orderId}
+              disabled={!!order.editRequest || (!!selectedOrderId && selectedOrderId !== order.orderId)}
               onCheckedChange={() => toggleWave(order)}
             />
             <Button
               size="sm"
               className="h-7 px-2.5 text-xs bg-primary hover:bg-primary/90 text-primary-foreground font-medium"
+              disabled={!!order.editRequest}
               onClick={() => handleProcess(order)}
             >
               Process
@@ -522,9 +516,10 @@ export default function PreInvoicePage() {
               size="sm"
               variant="outline"
               className="h-7 px-2 text-xs border-input bg-card hover:bg-accent"
-              onClick={() => openEditItems(order)}
+              disabled={isSubmitting}
+              onClick={() => (order.editRequest ? requestEdit({ id: order.queueId, action: "withdraw" }, "Edit request withdrawn") : openEditItems(order))}
             >
-              Edit Items
+              {order.editRequest ? "Withdraw" : "Request Edit"}
             </Button>
           </div>
         )
@@ -572,6 +567,8 @@ export default function PreInvoicePage() {
         ) : (
           <span className="text-xs text-muted-foreground">N/A</span>
         )
+      case "editStatus":
+        return value ? <StatusBadge tone="warning">{value}</StatusBadge> : <span className="text-muted-foreground">-</span>
       case "sourceStage":
         return <StatusBadge tone="neutral">{value || "N/A"}</StatusBadge>
       case "releasedStockReasons": {
@@ -802,21 +799,20 @@ export default function PreInvoicePage() {
           }}
         />
 
-        {/* Edit Items Dialog (pending only, reduce-only) */}
+        {/* Request Edit dialog (pending only) */}
         <Dialog open={!!editItemsOrder} onOpenChange={(open) => !open && setEditItemsOrder(null)}>
           <DialogContent className="max-w-lg max-h-[85vh] flex flex-col overflow-hidden">
             <DialogHeader>
-              <DialogTitle>Edit Items — {editItemsOrder?.orderNo}</DialogTitle>
+              <DialogTitle>Request Edit — {editItemsOrder?.orderNo}</DialogTitle>
               <DialogDescription>
-                Qty can only be reduced (not above what Packing List found). A reduced qty needs a reason and becomes
-                released stock other orders can use.
+                Ask Packing List to cut or raise a qty (a raise can't pass the ordered qty). Every change needs a reason.
+                This wave stays locked until the warehouse updates it.
               </DialogDescription>
             </DialogHeader>
             <div className="flex-1 overflow-y-auto space-y-3">
               {editItemsOrder &&
                 Object.entries(editItemsOrder.originalTotals as Record<string, number>).map(([name, orig]) => {
-                  const reduced = (Number(editItemsQty[name]) || 0) < orig
-                  const key = name.trim().toLowerCase()
+                  const changed = (Number(editItemsQty[name]) || 0) !== orig
                   return (
                     <div key={name} className="space-y-1">
                       <div className="flex items-center justify-between gap-3">
@@ -825,7 +821,6 @@ export default function PreInvoicePage() {
                           <Input
                             type="number"
                             min={0}
-                            max={orig}
                             className="w-20 text-right"
                             value={editItemsQty[name] ?? ""}
                             onChange={(e) => setEditItemsQty((prev) => ({ ...prev, [name]: e.target.value }))}
@@ -833,11 +828,11 @@ export default function PreInvoicePage() {
                           <span className="text-xs text-muted-foreground w-10">/ {orig}</span>
                         </div>
                       </div>
-                      {reduced && (
+                      {changed && (
                         <Input
-                          placeholder="Reason for reducing qty (required)"
-                          value={editItemsReasons[key] || ""}
-                          onChange={(e) => setEditItemsReasons((prev) => ({ ...prev, [key]: e.target.value }))}
+                          placeholder="Reason for this change (required)"
+                          value={editItemsReasons[name] || ""}
+                          onChange={(e) => setEditItemsReasons((prev) => ({ ...prev, [name]: e.target.value }))}
                         />
                       )}
                     </div>
@@ -849,7 +844,7 @@ export default function PreInvoicePage() {
                 Cancel
               </Button>
               <Button onClick={handleSaveEditItems} disabled={isSubmitting}>
-                {isSubmitting ? "Saving..." : "Save"}
+                {isSubmitting ? "Sending..." : "Send request"}
               </Button>
             </div>
           </DialogContent>
@@ -1172,26 +1167,9 @@ export default function PreInvoicePage() {
               </div>
 
               {reducedNames.size > 0 && (
-                <div className="space-y-2 border border-warning/40 bg-warning/10 rounded-md p-3">
-                  <p className="text-sm font-medium text-foreground">
-                    Qty reduced below what was queued — a reason is required (the freed qty becomes visible to
-                    other pending orders needing the same item):
-                  </p>
-                  {Array.from(reducedNames).map((key) => {
-                    const label = items.find((it) => it.name.trim().toLowerCase() === key)?.name || key
-                    return (
-                      <div key={key} className="space-y-1">
-                        <Label className="text-xs">{label}</Label>
-                        <Input
-                          value={reductionReasons[key] || ""}
-                          onChange={(e) => setReductionReasons((prev) => ({ ...prev, [key]: e.target.value }))}
-                          placeholder="Reason for reducing qty (required)"
-                          className="h-9"
-                        />
-                      </div>
-                    )
-                  })}
-                </div>
+                <p className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+                  Qty is below what Packing List queued. It can't be reduced while processing: restore it, or cancel and use Request Edit.
+                </p>
               )}
 
               <div className="grid grid-cols-2 gap-4">

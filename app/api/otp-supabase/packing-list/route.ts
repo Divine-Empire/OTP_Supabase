@@ -137,7 +137,7 @@ async function fetchByIds(ids: string[], build: (chunk: string[]) => any): Promi
   return out
 }
 
-type Accounted = { qty: Map<string, number>; name: Map<string, string> }
+type Accounted = { qty: Map<string, number>; name: Map<string, string>; released: Map<string, number> }
 
 // The "accounted for" side of computeReconciliation for MANY orders at once:
 // 3 queries per 100 orders instead of 3 per order (the per-order version made
@@ -145,7 +145,7 @@ type Accounted = { qty: Map<string, number>; name: Map<string, string> }
 async function loadAccounted(supabase: ReturnType<typeof getSupabaseAdmin>, orderIds: string[]) {
   const byOrder = new Map<string, Accounted>()
   const ids = Array.from(new Set(orderIds.filter(Boolean)))
-  for (const id of ids) byOrder.set(id, { qty: new Map(), name: new Map() })
+  for (const id of ids) byOrder.set(id, { qty: new Map(), name: new Map(), released: new Map() })
   const add = (orderId: string, name: string | undefined, qty: number) => {
     const acc = byOrder.get(orderId)
     const key = nameKey(name)
@@ -158,7 +158,7 @@ async function loadAccounted(supabase: ReturnType<typeof getSupabaseAdmin>, orde
   for (let i = 0; i < ids.length; i += 100) chunks.push(ids.slice(i, i + 100))
   // Chunks run in parallel (they only add into the shared maps).
   await Promise.all(chunks.map(async (chunk) => {
-    const [queues, ledgers, indents] = await Promise.all([
+    const [queues, ledgers, indents, releases] = await Promise.all([
       fetchAll(() => supabase.from("otp_pre_invoice_queue").select("id, order_id, items").in("order_id", chunk).order("id")),
       fetchAll(() =>
         supabase.from("otp_check_inventory_shortage").select("id, order_id, item_name, shortage_qty").in("order_id", chunk).eq("status", "pending").order("id")
@@ -166,20 +166,21 @@ async function loadAccounted(supabase: ReturnType<typeof getSupabaseAdmin>, orde
       fetchAll(() =>
         supabase.from("otp_indent_creation").select("id, order_id, items").in("order_id", chunk).is("material_received", null).order("id")
       ),
+      // Qty freed by a CRM edit request and not yet taken by another order still counts as accounted for its source order (see diffsFor).
+      fetchAll(() =>
+        supabase.from("otp_released_stock").select("id, source_order_id, item_name, qty_remaining").in("source_order_id", chunk).eq("from_edit_request", true).order("id")
+      ),
     ])
     for (const row of queues) for (const it of row.items || []) add(row.order_id, it.item_name, Number(it.qty) || 0)
     for (const row of ledgers) add(row.order_id, row.item_name, Number(row.shortage_qty) || 0)
     for (const row of indents) for (const it of row.items || []) add(row.order_id, it.item_name, Number(it.qty) || 0)
+    for (const row of releases) {
+      const acc = byOrder.get(row.source_order_id)
+      const key = nameKey(row.item_name)
+      if (acc && key) acc.released.set(key, (acc.released.get(key) || 0) + (Number(row.qty_remaining) || 0))
+    }
   }))
   return byOrder
-}
-
-async function computeReconciliation(
-  supabase: ReturnType<typeof getSupabaseAdmin>,
-  orderId: string,
-  liveItems: { item_name: string; quantity: number }[]
-): Promise<{ name: string; delta: number }[]> {
-  return diffsFor((await loadAccounted(supabase, [orderId])).get(orderId), liveItems)
 }
 
 function diffsFor(
@@ -195,7 +196,9 @@ function diffsFor(
     const key = nameKey(it.item_name)
     if (!key) continue
     liveKeys.add(key)
-    const delta = (Number(it.quantity) || 0) - (accountedFor.get(key) || 0)
+    const gap = (Number(it.quantity) || 0) - (accountedFor.get(key) || 0)
+    // Freed qty fills the gap, never beyond it: a later quotation cut in LTO must not count it twice.
+    const delta = gap - Math.min(acc?.released.get(key) || 0, Math.max(0, gap))
     if (delta !== 0) diffs.push({ name: it.item_name, delta })
   }
   // An item removed from the quotation entirely isn't in liveItems at all,
@@ -207,6 +210,53 @@ function diffsFor(
 }
 
 type Supa = ReturnType<typeof getSupabaseAdmin>
+
+// FIFO-consume open released stock for these item qtys (capped at qty_remaining; the consumer's own freed units first).
+// strict: refuse if the pool is short. Units freed by another order's CRM edit request were that order's: it gets a
+// fresh Indent for what was taken, so it can still be fulfilled against its quotation.
+async function consumeReleased(supabase: Supa, consumerOrderId: string, wants: { item_name: string; qty: number }[], strict = false) {
+  const need = new Map<string, number>()
+  for (const w of wants) if (w.qty > 0) need.set(nameKey(w.item_name), (need.get(nameKey(w.item_name)) || 0) + w.qty)
+  if (need.size === 0) return
+  const { data, error } = await supabase
+    .from("otp_released_stock")
+    .select("id, item_name, item_code, qty_remaining, source_order_id, source_queue_id, from_edit_request")
+    .gt("qty_remaining", 0)
+    .order("created_at", { ascending: true })
+  if (error) throw error
+  const pool = new Map<string, any[]>()
+  for (const row of data || []) {
+    const k = nameKey(row.item_name)
+    if (need.has(k)) pool.set(k, [...(pool.get(k) || []), row])
+  }
+  const updates: { id: string; qty_remaining: number }[] = []
+  const owed: { row: any; take: number }[] = []
+  for (const [k, want] of need) {
+    let left = want
+    const rows = (pool.get(k) || []).sort((x, y) => Number(y.source_order_id === consumerOrderId) - Number(x.source_order_id === consumerOrderId))
+    for (const row of rows) {
+      const take = Math.min(left, Number(row.qty_remaining) || 0)
+      if (take <= 0) continue
+      updates.push({ id: row.id, qty_remaining: Number(row.qty_remaining) - take })
+      if (row.from_edit_request && row.source_order_id !== consumerOrderId) owed.push({ row, take })
+      left -= take
+    }
+    if (strict && left > 0) throw new Error(`${k}: only ${want - left} free stock available, ${want} needed`)
+  }
+  await Promise.all(updates.map((u) => supabase.from("otp_released_stock").update({ qty_remaining: u.qty_remaining }).eq("id", u.id)))
+  if (owed.length === 0) return
+  const { data: queues, error: queueError } = await supabase.from("otp_pre_invoice_queue").select("id, source_id").in("id", owed.map((o) => o.row.source_queue_id))
+  if (queueError) throw queueError
+  const waveOf = new Map((queues || []).map((q: any) => [q.id, q.source_id]))
+  const { error: indentError } = await supabase.from("otp_indent_creation").insert(
+    owed.filter((o) => waveOf.get(o.row.source_queue_id)).map((o) => ({
+      order_id: o.row.source_order_id,
+      check_inventory_id: waveOf.get(o.row.source_queue_id),
+      items: [{ item_code: o.row.item_code || "", item_name: o.row.item_name, qty: o.take }],
+    }))
+  )
+  if (indentError) throw indentError
+}
 
 // Fresh shortage (an item NOT tracked by a ledger row from an earlier wave)
 // for one scan wave: an item name never indented before for this order gets
@@ -287,7 +337,7 @@ async function loadWaveLinks(supabase: Supa, inventoryIds: string[]) {
     const [queueRes, indentRes, ledgerRes] = await Promise.all([
       supabase
         .from("otp_pre_invoice_queue")
-        .select("id, status, items, source_id, merged_source_ids")
+        .select("id, status, items, source_id, merged_source_ids, edit_request")
         .or(`source_id.in.(${idList}),merged_source_ids.ov.{${idList}}`),
       supabase
         .from("otp_indent_creation")
@@ -329,14 +379,6 @@ function preInvoiceStatusOf(link: { queues: any[] }) {
   const queues = link.queues.filter((q) => !isEmptiedQueue(q))
   if (queues.length === 0) return "none"
   return queues.some((q) => q.status === "pending") ? "pending" : "processed"
-}
-
-// What this wave's ordered qty should become given the live quotation: only
-// ever shrinks, by however much the order is now over-accounted for that
-// item (quotation reduced / item removed). Increases aren't absorbed here —
-// those surface as an "updated" Packing List row instead.
-function adjustedOrderedQty(orderedQty: number, delta: number | undefined) {
-  return Math.max(0, orderedQty + Math.min(0, delta || 0))
 }
 
 // Stage 2 — Packing List (Check Inventory).
@@ -398,11 +440,13 @@ export async function GET(request: Request) {
       // The CRM dropdown facet (page 1 only, scans the whole view) does not depend on the page rows -> start it now.
       const facetPromise = timer.time("facet", crmFacet(supabase, "otp_v_check_inventory_history", hp))
       facetPromise.catch(() => {}) // avoid an unhandled rejection if an earlier step throws first; awaited below otherwise
-      const { data: inventoryRows, error, count } = (await timer.time("page", applyHistoryFilters(
+      const oneWave = searchParams.get("inventoryId") // a notification's "Click to View": that wave only
+      const waveQuery = applyHistoryFilters(
         supabase.from("otp_v_check_inventory_history").select("*", { count: "exact" }),
         hp,
         { extraEq: { availability: "availability_status", editable: "is_editable" } }
       )
+      const { data: inventoryRows, error, count } = (await timer.time("page", (oneWave ? waveQuery.eq("id", oneWave) : waveQuery)
         .order("created_at", { ascending: false })
         .order("id")
         .range(hp.offset, hp.to))) as { data: any[] | null; error: { message: string } | null; count: number | null }
@@ -422,7 +466,6 @@ export async function GET(request: Request) {
       const uniqueOrderIds = Array.from(new Set((inventoryRows || []).map((r: any) => r.order_id).filter(Boolean)))
       const orderById = new Map((inventoryRows || []).map((r: any) => [r.order_id, r.order]))
       const overResolvedByOrder = new Map<string, string[]>()
-      const deltaByOrder = new Map<string, Map<string, number>>()
       // Independent lookups keyed by this page: run together (enrich fills item_code on order.items in place).
       const [accounted, waveLinks, acceptanceRes] = await timer.time("lookups", Promise.all([
         loadAccounted(supabase, uniqueOrderIds as string[]),
@@ -434,7 +477,6 @@ export async function GET(request: Request) {
       const acceptanceMap = new Map((acceptanceRes.data || []).map((a: any) => [a.order_id, a]))
       for (const oid of uniqueOrderIds as string[]) {
         const diffs = diffsFor(accounted.get(oid), orderById.get(oid)?.items || [])
-        deltaByOrder.set(oid, new Map(diffs.map((d) => [nameKey(d.name), d.delta])))
         const overResolved = diffs.filter((d) => d.delta < 0).map((d) => d.name)
         if (overResolved.length > 0) overResolvedByOrder.set(oid, overResolved)
       }
@@ -443,19 +485,14 @@ export async function GET(request: Request) {
         // The view's flat filter columns are not part of the inventory row the page expects.
         const { order, search_text: _s, crm_name: _c, order_location: _l, is_editable: _e, ...inventory } = r
         const link = waveLinks.get(r.id)!
-        const deltas = deltaByOrder.get(r.order_id)
         return {
           order,
           acceptance: acceptanceMap.get(r.order_id) || null,
-          inventory: {
-            ...inventory,
-            items: (inventory.items || []).map((it: any) => ({
-              ...it,
-              suggested_ordered_qty: adjustedOrderedQty(Number(it.ordered_qty) || 0, deltas?.get(nameKey(it.item_name))),
-            })),
-          },
+          inventory,
           overResolvedItems: overResolvedByOrder.get(r.order_id) || [],
           editable: isWaveEditable(link),
+          // The CRM's pending request for this wave (Pre-Invoice "Request Edit"); History edits need one.
+          editRequest: link.queues.find((q: any) => q.edit_request)?.edit_request || null,
           preInvoiceStatus: preInvoiceStatusOf(link),
         }
       })
@@ -697,43 +734,7 @@ export async function POST(request: Request) {
     // and independent of the rest of this submit: a release-pool hiccup
     // here must never block a normal scan from going through.
     try {
-      const consumableNames = normalized.filter((it) => it.scanned_qty > 0).map((it) => nameKey(it.item_name))
-      if (consumableNames.length > 0) {
-        const { data: openReleases, error: openReleasesError } = await supabase
-          .from("otp_released_stock")
-          .select("id, item_name, qty_remaining")
-          .gt("qty_remaining", 0)
-          .order("created_at", { ascending: true })
-        if (openReleasesError) throw openReleasesError
-
-        const releasesByName = new Map<string, { id: string; qty_remaining: number }[]>()
-        for (const row of (openReleases || []) as any[]) {
-          const key = nameKey(row.item_name)
-          if (!releasesByName.has(key)) releasesByName.set(key, [])
-          releasesByName.get(key)!.push(row)
-        }
-
-        const updates: { id: string; qty_remaining: number }[] = []
-        for (const it of normalized) {
-          if (it.scanned_qty <= 0) continue
-          const rows = releasesByName.get(nameKey(it.item_name))
-          if (!rows || rows.length === 0) continue
-          let toConsume = it.scanned_qty
-          for (const row of rows) {
-            if (toConsume <= 0) break
-            const available = Number(row.qty_remaining) || 0
-            const consume = Math.min(toConsume, available)
-            if (consume <= 0) continue
-            updates.push({ id: row.id, qty_remaining: available - consume })
-            toConsume -= consume
-          }
-        }
-        if (updates.length > 0) {
-          await Promise.all(
-            updates.map((u) => supabase.from("otp_released_stock").update({ qty_remaining: u.qty_remaining }).eq("id", u.id))
-          )
-        }
-      }
+      await consumeReleased(supabase, orderId, normalized.map((it) => ({ item_name: it.item_name, qty: it.scanned_qty })))
     } catch (releaseConsumeErr) {
       console.warn("Released-stock consumption failed (non-blocking):", releaseConsumeErr)
     }
@@ -861,21 +862,6 @@ export async function POST(request: Request) {
   }
 }
 
-// Packing List History edit — correct a recorded scan wave (wrong scanned
-// qty, or the quotation was reduced / an item removed afterwards). Allowed
-// only while every downstream row of that wave is still uncommitted (see
-// isWaveEditable). Ordered qty is re-derived here from the live quotation
-// (adjustedOrderedQty) — never trusted from the client — and scanned qty
-// comes from the user. The change is cascaded into this wave's Pre-Invoice
-// queue row and its shortage rows (Indent Creation / ledger) so nobody has
-// to repeat the correction downstream. An Indent Creation item that drops
-// to 0 is kept at 0 (not removed) so Indent Creation shows it for Edit Qty /
-// Reject. Every effective edit drops an otp_notifications row with the
-// before/after per item.
-//
-// ponytail: sequential writes, not one DB transaction (same as POST above) —
-// a failure part-way can leave a wave half-edited. Move the cascade into a
-// plpgsql function if that ever happens in practice.
 // Hold / unhold and priority of an ORDER (open to every logged-in role). hold_by / hold_at always
 // hold whoever last held or unheld it. A high-priority order cannot be held, and a held one cannot be made high.
 export async function PUT(request: Request) {
@@ -917,12 +903,23 @@ export async function PUT(request: Request) {
   }
 }
 
+// Packing List History edit — applies a CRM edit request (Pre-Invoice "Request Edit", stored on the wave's queue row
+// as edit_request); without one the wave is read-only. Only the requested items change, scanned qty anywhere in
+// 0..ordered:
+//   - cut: the freed units go to released stock (with their serials) and ordered drops with them, so the shortage /
+//     Indent stays as it was;
+//   - raise: the shortage shrinks (its Indent / ledger follows) and the units are taken from released stock.
+// The change is cascaded into this wave's Pre-Invoice queue row, which is unlocked afterwards.
+//
+// ponytail: sequential writes, not one DB transaction (same as POST above) — a failure part-way can leave a wave
+// half-edited. Move the cascade into a plpgsql function if that ever happens in practice.
 export async function PATCH(request: Request) {
   try {
     const { actorName } = await requestAccess(request)
-    const { inventoryId, items } = (await request.json()) as {
+    const { inventoryId, items, removedSerials } = (await request.json()) as {
       inventoryId: string
       items: { item_name: string; scanned_qty: number }[]
+      removedSerials?: Record<string, string[]> // item_name -> serials taken out of a cut item
     }
     if (!inventoryId || !Array.isArray(items)) {
       return NextResponse.json({ success: false, error: "Missing inventoryId or items" }, { status: 400 })
@@ -932,7 +929,7 @@ export async function PATCH(request: Request) {
 
     const { data: inv, error: invError } = await supabase
       .from("otp_check_inventory")
-      .select("id, order_id, items, order:otp_orders(order_no, crm_name, quotation_number, items)")
+      .select("id, order_id, items, order:otp_orders(order_no, crm_name)")
       .eq("id", inventoryId)
       .maybeSingle()
     if (invError) throw invError
@@ -945,44 +942,69 @@ export async function PATCH(request: Request) {
         { status: 409 }
       )
     }
+    const queue = link.queues.find((q) => q.edit_request)
+    if (!queue) {
+      return NextResponse.json({ success: false, error: "CRM has not requested an edit for this Packing List" }, { status: 409 })
+    }
 
     const order = inv.order as any
-    const diffs = await computeReconciliation(supabase, inv.order_id, order?.items || [])
-    const deltaByName = new Map(diffs.map((d) => [nameKey(d.name), d.delta]))
+    const reasonByName = new Map<string, string>((queue.edit_request.items || []).map((r: any) => [nameKey(r.item_name), r.reason]))
     const scannedByName = new Map(items.map((it) => [nameKey(it.item_name), Number(it.scanned_qty)]))
 
-    const queue = link.queues[0] || null
-    const queueItems: any[] | null = queue ? [...(queue.items || [])] : null
-    const newQueueItems: any[] = []
-    const dirtyIndents = new Set<any>()
-    const freshToRoute: { item_code: string; item_name: string; shortage_qty: number }[] = []
-    const changes: any[] = []
-    const newInvItems: any[] = []
+    // Units an earlier cut on this order freed (still unclaimed) can be taken back: ordered grows by the overflow.
+    const { data: freed, error: freedError } = await supabase
+      .from("otp_released_stock").select("item_name, qty_remaining").eq("from_edit_request", true).eq("source_order_id", inv.order_id).gt("qty_remaining", 0)
+    if (freedError) throw freedError
+    const ownFree = new Map<string, number>()
+    for (const f of freed || []) ownFree.set(nameKey(f.item_name), (ownFree.get(nameKey(f.item_name)) || 0) + Number(f.qty_remaining))
 
+    // Pass 1 (no writes): validate and plan every item.
+    const plan = []
     for (const it of (inv.items || []) as any[]) {
       const key = nameKey(it.item_name)
       const oldOrdered = Number(it.ordered_qty) || 0
       const oldScanned = Number(it.scanned_qty) || 0
       const oldShortage = Number(it.shortage_qty) || 0
-      const newOrdered = adjustedOrderedQty(oldOrdered, deltaByName.get(key))
-      const newScanned = scannedByName.has(key) ? scannedByName.get(key)! : Math.min(oldScanned, newOrdered)
-      if (!Number.isInteger(newScanned) || newScanned < 0 || newScanned > newOrdered) {
+      const newScanned = reasonByName.has(key) && scannedByName.has(key) ? scannedByName.get(key)! : oldScanned
+      const maxScanned = oldOrdered + (ownFree.get(key) || 0)
+      if (!Number.isInteger(newScanned) || newScanned < 0 || newScanned > maxScanned) {
         return NextResponse.json(
-          { success: false, error: `${it.item_name}: scanned qty must be a whole number between 0 and ${newOrdered}` },
+          { success: false, error: `${it.item_name}: scanned qty must be a whole number between 0 and ${maxScanned}` },
           { status: 400 }
         )
       }
-      const newShortage = newOrdered - newScanned
-
-      newInvItems.push({
-        ...it,
-        ordered_qty: newOrdered,
-        scanned_qty: newScanned,
-        shortage_qty: newShortage,
-        serials: (it.serials || []).slice(0, newScanned),
+      const dScan = newScanned - oldScanned
+      let serials: string[] = it.serials || []
+      const removed = new Set<string>()
+      if (dScan < 0 && serials.length > 0) {
+        // Units without a serial go first; every other cut unit must name its serial.
+        const need = Math.max(0, -dScan - Math.max(0, oldScanned - serials.length))
+        const picked = Array.from(new Set(removedSerials?.[it.item_name] || []))
+        if (picked.length !== need || picked.some((sn) => !serials.includes(sn))) {
+          return NextResponse.json({ success: false, error: `${it.item_name}: scan or enter exactly ${need} serial(s) of the units being removed` }, { status: 400 })
+        }
+        picked.forEach((sn) => removed.add(sn))
+        serials = serials.filter((sn) => !removed.has(sn))
+      }
+      plan.push({
+        it, key, dScan, removed, serials, oldScanned, oldOrdered, oldShortage, newScanned,
+        newOrdered: dScan < 0 ? oldOrdered + dScan : Math.max(oldOrdered, newScanned),
+        newShortage: dScan < 0 ? oldShortage : oldShortage - (dScan - Math.max(0, newScanned - oldOrdered)),
       })
+    }
+    await consumeReleased(supabase, inv.order_id, plan.filter((p) => p.dScan > 0).map((p) => ({ item_name: p.it.item_name, qty: p.dScan })), true)
 
-      if (newOrdered === oldOrdered && newScanned === oldScanned && newShortage === oldShortage) continue
+    // Pass 2: write.
+    const queueItems: any[] = [...(queue.items || [])]
+    const dirtyIndents = new Set<any>()
+    const releaseRows: any[] = []
+    const changes: any[] = []
+    const newInvItems: any[] = []
+
+    for (const p of plan) {
+      const { it, key, dScan, removed, newScanned, newOrdered, newShortage, oldScanned, oldOrdered, oldShortage } = p
+      newInvItems.push({ ...it, ordered_qty: newOrdered, scanned_qty: newScanned, shortage_qty: newShortage, serials: p.serials })
+      if (dScan === 0) continue
       changes.push({
         item_name: it.item_name,
         ordered_before: oldOrdered,
@@ -991,43 +1013,43 @@ export async function PATCH(request: Request) {
         scanned_after: newScanned,
         shortage_before: oldShortage,
         shortage_after: newShortage,
+        reason: reasonByName.get(key),
       })
 
-      // Available portion -> this wave's Pre-Invoice queue row
-      const dScan = newScanned - oldScanned
-      if (dScan !== 0) {
-        if (queueItems) {
-          const idx = queueItems.findIndex((q) => nameKey(q.item_name) === key)
-          if (idx >= 0) {
-            const qty = (Number(queueItems[idx].qty) || 0) + dScan
-            if (qty <= 0) queueItems.splice(idx, 1)
-            else queueItems[idx] = { ...queueItems[idx], qty, serials: (queueItems[idx].serials || []).slice(0, qty) }
-          } else if (dScan > 0) {
-            queueItems.push({ item_code: it.item_code, item_name: it.item_name, qty: dScan, serials: [] })
-          }
-        } else if (newScanned > 0) {
-          newQueueItems.push({ item_code: it.item_code, item_name: it.item_name, qty: newScanned, serials: [] })
-        }
+      // Packed portion -> this wave's Pre-Invoice queue row
+      const idx = queueItems.findIndex((q) => nameKey(q.item_name) === key)
+      const qty = (idx >= 0 ? Number(queueItems[idx].qty) || 0 : 0) + dScan
+      if (idx >= 0) {
+        if (qty <= 0) queueItems.splice(idx, 1)
+        else queueItems[idx] = { ...queueItems[idx], qty, serials: (queueItems[idx].serials || []).filter((sn: string) => !removed.has(sn)).slice(0, qty) }
+      } else if (dScan > 0) {
+        queueItems.push({ item_code: it.item_code, item_name: it.item_name, qty: dScan, serials: [] })
       }
 
-      // Shortage portion -> wherever this wave routed it
-      if (newShortage === oldShortage) continue
+      if (dScan < 0) {
+        releaseRows.push({
+          item_name: it.item_name,
+          item_code: it.item_code || null,
+          qty_released: -dScan,
+          qty_remaining: -dScan,
+          source_order_id: inv.order_id,
+          source_queue_id: queue.id,
+          reason: reasonByName.get(key) || "CRM edit request",
+          released_by: actorName,
+          from_edit_request: true,
+          serials: Array.from(removed),
+        })
+        continue
+      }
+
+      // Raised: the shortage that was waiting shrinks wherever this wave routed it
       if (it.shortageLedgerId) {
         const successor = link.ledgers.find((l) => l.parent_id === it.shortageLedgerId)
-        if (newShortage > 0) {
-          const { error } = successor
-            ? await supabase.from("otp_check_inventory_shortage").update({ shortage_qty: newShortage }).eq("id", successor.id)
-            : await supabase.from("otp_check_inventory_shortage").insert({
-                order_id: inv.order_id,
-                check_inventory_id: inventoryId,
-                item_code: it.item_code || "",
-                item_name: it.item_name,
-                shortage_qty: newShortage,
-                parent_id: it.shortageLedgerId,
-              })
-          if (error) throw error
-        } else if (successor) {
-          const { error } = await supabase.from("otp_check_inventory_shortage").delete().eq("id", successor.id)
+        if (successor) {
+          const { error } =
+            newShortage > 0
+              ? await supabase.from("otp_check_inventory_shortage").update({ shortage_qty: newShortage }).eq("id", successor.id)
+              : await supabase.from("otp_check_inventory_shortage").delete().eq("id", successor.id)
           if (error) throw error
         }
         continue
@@ -1036,9 +1058,8 @@ export async function PATCH(request: Request) {
       const indentRow = link.indents.find((r) => (r.items || []).some((x: any) => nameKey(x.item_name) === key))
       const freshLedger = link.ledgers.find((l) => !l.parent_id && nameKey(l.item_name) === key)
       if (indentRow && freshLedger) {
-        // Split shortage: part is waiting on a Stock Transfer (ledger), the
-        // rest is on the Indent. The ledger part is the packer's own commitment
-        // and stays unless the whole shortage drops below it.
+        // Split shortage: part waits on a Stock Transfer (ledger), the rest is on the Indent. The ledger part is
+        // the packer's own commitment and stays unless the whole shortage drops below it.
         const ledgerQty = Number(freshLedger.shortage_qty) || 0
         indentRow.items = indentRow.items.map((x: any) =>
           nameKey(x.item_name) === key ? { ...x, qty: Math.max(0, newShortage - ledgerQty) } : x
@@ -1060,48 +1081,28 @@ export async function PATCH(request: Request) {
             ? await supabase.from("otp_check_inventory_shortage").update({ shortage_qty: newShortage }).eq("id", freshLedger.id)
             : await supabase.from("otp_check_inventory_shortage").delete().eq("id", freshLedger.id)
         if (error) throw error
-      } else if (newShortage > 0) {
-        freshToRoute.push({ item_code: it.item_code || "", item_name: it.item_name, shortage_qty: newShortage })
       }
     }
 
-    if (changes.length === 0) return NextResponse.json({ success: true, changes })
-
-    // Indent rows first: routeFreshShortage re-reads them and may append.
     for (const row of dirtyIndents) {
       const { error } = await supabase.from("otp_indent_creation").update({ items: row.items }).eq("id", row.id)
       if (error) throw error
     }
-    await routeFreshShortage(supabase, inv.order_id, inventoryId, freshToRoute)
-
-    let waveToSync: string | null = null
-    if (queue && queueItems) {
-      // Never delete — see isEmptiedQueue. Emptied -> cancelled placeholder;
-      // refilled (scanned raised again) -> back to pending.
-      const { error } = await supabase
-        .from("otp_pre_invoice_queue")
-        .update(queueItems.length === 0 ? { items: [], status: "cancelled" } : { items: queueItems, status: "pending" })
-        .eq("id", queue.id)
-        .in("status", ["pending", "cancelled"])
+    if (releaseRows.length > 0) {
+      const { error } = await supabase.from("otp_released_stock").insert(releaseRows)
       if (error) throw error
-      waveToSync = queue.id
-    } else if (newQueueItems.length > 0) {
-      const { data: newQueue, error } = await supabase
-        .from("otp_pre_invoice_queue")
-        .insert({
-          order_id: inv.order_id,
-          quotation_number: order?.quotation_number || null,
-          source_stage: "packing_list",
-          source_id: inventoryId,
-          items: newQueueItems,
-        })
-        .select("id")
-        .single()
-      if (error) throw error
-      waveToSync = newQueue.id
     }
+
+    // Never delete the queue row (released stock points at it): emptied -> cancelled placeholder. Either way the
+    // request is done, so the wave unlocks.
+    const { error: queueError } = await supabase
+      .from("otp_pre_invoice_queue")
+      .update(queueItems.length === 0 ? { items: [], status: "cancelled", edit_request: null } : { items: queueItems, edit_request: null })
+      .eq("id", queue.id)
+      .eq("status", "pending")
+    if (queueError) throw queueError
     // The edit changed what this wave holds — keep IMS's reservation in step.
-    if (waveToSync) await syncWaveReservation(supabase, waveToSync)
+    await syncWaveReservation(supabase, queue.id)
 
     const totalShortage = newInvItems.reduce((s, it) => s + it.shortage_qty, 0)
     const totalScanned = newInvItems.reduce((s, it) => s + it.scanned_qty, 0)
@@ -1110,13 +1111,17 @@ export async function PATCH(request: Request) {
       .update({
         items: newInvItems,
         availability_status: totalShortage === 0 ? "Available" : totalScanned === 0 ? "Not Available" : "Partial",
+        updated_by: actorName,
       })
       .eq("id", inventoryId)
     if (invUpdateError) throw invUpdateError
 
     const { error: notifyError } = await supabase.from("otp_notifications").insert({
       stage: "packing-list",
+      kind: "pl_edit",
       order_id: inv.order_id,
+      inventory_id: inventoryId,
+      queue_id: queue.id,
       order_no: order?.order_no || null,
       crm_name: order?.crm_name || null,
       message: `${order?.order_no || "Order"}${order?.crm_name ? ` (${order.crm_name})` : ""} — Packing List History edited by ${actorName || "someone"}`,
@@ -1128,6 +1133,6 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ success: true, changes })
   } catch (err: any) {
     console.error("PATCH /api/otp-supabase/packing-list exception:", err)
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 })
+    return NextResponse.json({ success: false, error: err.message }, { status: err.status || 500 })
   }
 }
