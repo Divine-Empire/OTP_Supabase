@@ -129,7 +129,7 @@ export async function POST(request: Request) {
     // A retry is only allowed while PFMS has no numbers for this row, so it can never raise a duplicate.
     const retryable = retry && indentRow.indent_created_at && !indentRow.material_received && !indentRow.pfms_indent_nos?.length
     if (!retryable && (indentRow.indent_created_at || indentRow.material_received)) {
-      return NextResponse.json({ success: false, error: retry ? "PFMS already has this indent" : "Indent already processed" }, { status: 409 })
+      return NextResponse.json({ success: false, error: retry ? "Purchase already has this indent" : "Indent already processed" }, { status: 409 })
     }
 
     // Items whose qty dropped to 0 (quotation reduced/removed after the
@@ -160,8 +160,10 @@ export async function POST(request: Request) {
     // Decided here from the real order list, never taken from the browser.
     const creationFor = indentCreationFor((indentRow as any).order?.items, liveItems)
 
-    // Best-effort — see lib/pfms.ts: a PFMS failure never blocks the save, it is recorded (pfms_error) and shown with a Retry.
-    const pfms = await tryCreatePfmsIndent({
+    // Two steps so the form never waits on PFMS: the first submit only saves here (row moves to
+    // Material Receiving), then the page re-posts with retry: true in the background, which is the
+    // only path that calls PFMS. A PFMS failure is recorded (pfms_error) and shown with a Retry.
+    const pfms = !retryable ? null : await tryCreatePfmsIndent({
       orderNo: (indentRow as any).order?.order_no || "",
       // pfms_indent_generation.createdBy = the order's CRM; .attachment = the Inventory Photo url.
       createdBy: (indentRow as any).order?.crm_name || null,
@@ -183,13 +185,13 @@ export async function POST(request: Request) {
         // A retry keeps the original submit time.
         ...(retryable ? {} : { indent_created_at: new Date().toISOString() }),
         // PFMS makes one indent per item (IN-123A, IN-123B...): keep all of them.
-        pfms_indent_nos: pfms.ids,
-        pfms_error: pfms.ids ? null : pfms.error || "PFMS request failed",
+        ...(pfms ? { pfms_indent_nos: pfms.ids, pfms_error: pfms.ids ? null : pfms.error || "Purchase request failed" } : {}),
         items: liveItems,
       })
       .eq("id", indentId)
     if (updateError) throw updateError
 
+    if (!pfms) return NextResponse.json({ success: true, pfmsStatus: "pending" })
     return NextResponse.json({
       success: true,
       pfmsStatus: pfms.ids ? "created" : process.env.PFMS_CREATE_INDENT_URL ? "failed" : "not_configured",

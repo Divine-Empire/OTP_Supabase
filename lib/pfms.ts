@@ -56,7 +56,7 @@ export async function tryCreatePfmsIndent(params: {
   items: { item_code: string; item_name: string; qty: number }[]
 }): Promise<{ ids: string[] | null; error?: string }> {
   const baseUrl = process.env.PFMS_CREATE_INDENT_URL
-  if (!baseUrl) return { ids: null, error: "PFMS is not configured (PFMS_CREATE_INDENT_URL is not set)" }
+  if (!baseUrl) return { ids: null, error: "Purchase is not configured (PFMS_CREATE_INDENT_URL is not set)" }
   if (params.items.length === 0) return { ids: null, error: "No items to send" }
   const cleanBaseUrl = baseUrl.replace(/\/$/, "")
 
@@ -91,13 +91,13 @@ export async function tryCreatePfmsIndent(params: {
     const json = await res.json().catch(() => ({}))
     if (json.success && Array.isArray(json.generatedIds)) return { ids: json.generatedIds }
     console.warn("PFMS create-indent call did not succeed:", json.error)
-    return { ids: null, error: json.error || `PFMS returned HTTP ${res.status}` }
+    return { ids: null, error: json.error || `Purchase returned HTTP ${res.status}` }
   } catch (err: any) {
     console.warn("PFMS create-indent call failed (non-blocking):", err)
     // A timeout may still have created the indent on PFMS's side, so say so.
     return {
       ids: null,
-      error: err?.name === "TimeoutError" ? "PFMS did not respond in time (check PFMS for this order before retrying)" : err?.message || "PFMS request failed",
+      error: err?.name === "TimeoutError" ? "Purchase did not respond in time (check Purchase for this order before retrying)" : err?.message || "Purchase request failed",
     }
   }
 }

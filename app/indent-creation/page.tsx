@@ -93,12 +93,16 @@ export default function IndentCreationPage() {
   const [indentNosDialog, setIndentNosDialog] = useState<{ orderNo: string; nos: string[] } | null>(null)
   const [itemListDialogOpen, setItemListDialogOpen] = useState(false)
   const [itemListDialogItems, setItemListDialogItems] = useState<any[]>([])
+  // POs PFMS linked to the open row's items + live PFMS stage (null = loading / not applicable).
+  const [poStatus, setPoStatus] = useState<{ indentId: string; rows: any[] | null; error: string | null } | null>(null)
   const [searchTerm, setSearchTerm] = useState(() => stageDeepLink().q)
   const [crmNameFilter, setCrmNameFilter] = useState("all")
   const [currentTab, setCurrentTab] = useState(() => stageDeepLink().tab || "pending")
   const [isSubmitting, setIsSubmitting] = useState(false)
   // The process form re-opened on a Material Receiving row whose PFMS indent failed.
   const [isRetry, setIsRetry] = useState(false)
+  // Indents whose PFMS call is running in the background (no Retry offered meanwhile).
+  const [pfmsSending, setPfmsSending] = useState<Set<string>>(new Set())
 
   const [visiblePendingColumns, setVisiblePendingColumns] = useState<Record<string, boolean>>(
     pendingColumns.reduce((acc, col) => ({ ...acc, [col.key]: true }), {})
@@ -264,9 +268,24 @@ export default function IndentCreationPage() {
     setIsMRDialogOpen(true)
   }
 
+  const loadPoStatus = async (indentId: string) => {
+    setPoStatus({ indentId, rows: null, error: null })
+    try {
+      const res = await fetch(`/api/otp-supabase/indent-creation/po-status?indentId=${indentId}`)
+      const json = await res.json()
+      if (!json.success) throw new Error(json.error || "Could not load PO status")
+      setPoStatus({ indentId, rows: json.data, error: json.statusError })
+    } catch (err: any) {
+      setPoStatus({ indentId, rows: [], error: err.message })
+    }
+  }
+
   const handleViewItemList = (order: any) => {
     setItemListDialogItems(order.rawItems || [])
     setItemListDialogOpen(true)
+    // POs only exist once the indent has gone to PFMS (Material Receiving / History).
+    if (order.indentCreatedAt) loadPoStatus(order.indentId || order.id)
+    else setPoStatus(null)
   }
 
   // Submits the Indent Creation process form — moves the row from Pending
@@ -289,11 +308,13 @@ export default function IndentCreationPage() {
       return
     }
 
+    const order = selectedOrder
+    const indentId = order.indentId || order.id
     setIsSubmitting(true)
-    const loadingToast = toast.loading(isRetry ? "Re-sending indent to PFMS…" : "Saving indent and sending it to PFMS…")
+    let payload: Record<string, any>
     try {
       // A retry keeps the photo already saved unless a new one is picked.
-      let inventoryPhotoUrl = isRetry ? selectedOrder.inventoryPhotoUrl || "" : ""
+      let inventoryPhotoUrl = isRetry ? order.inventoryPhotoUrl || "" : ""
       if (inventoryPhotoFile) {
         const formData = new FormData()
         formData.append("file", inventoryPhotoFile)
@@ -304,47 +325,64 @@ export default function IndentCreationPage() {
         if (!uploadJson.success) throw new Error(uploadJson.error || "Inventory photo upload failed")
         inventoryPhotoUrl = uploadJson.url
       }
+      payload = { indentId, items: formItems, warehouseLocation: warehouseLocationValue, receivingLeadTime, inventoryPhotoUrl, remarks }
 
-      const response = await fetch("/api/otp-supabase/indent-creation", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          indentId: selectedOrder.indentId || selectedOrder.id,
-          items: formItems,
-          warehouseLocation: warehouseLocationValue,
-          receivingLeadTime,
-          inventoryPhotoUrl,
-          remarks,
-          retry: isRetry,
-        }),
-      })
-      const result = await response.json()
-
-      if (result.success) {
-        setIsDialogOpen(false)
-        setSelectedOrder(null)
-        await Promise.all([fetchPendingOrders(), fetchMaterialReceivedOrders()])
-
-        // The save itself always succeeded by here; PFMS is a separate outcome.
-        const saved = isRetry ? "" : `Order ${selectedOrder.orderNo} saved and moved to Material Receiving. `
-        if (result.pfmsStatus === "created") {
-          const nos: string[] = result.pfmsIndentNos
-          toast.success(`${nos.length} PFMS indent${nos.length > 1 ? "s" : ""} created`, { description: `${saved}${nos.join(", ")}`, id: loadingToast })
-        } else {
-          toast.error(result.pfmsStatus === "not_configured" ? "Indent NOT sent to PFMS — PFMS is not configured" : "Indent NOT sent to PFMS", {
-            description: `${saved}${result.pfmsError || "Request failed"}. Use Retry PFMS in Material Receiving.`,
-            duration: 12000,
-            id: loadingToast,
-          })
-        }
-      } else {
-        throw new Error(result.error || "Update failed")
+      // Step 1 (first submit only): save in OTP. The modal closes as soon as this is done.
+      if (!isRetry) {
+        const response = await fetch("/api/otp-supabase/indent-creation", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        })
+        const result = await response.json()
+        if (!result.success) throw new Error(result.error || "Update failed")
+        toast.success(`Order ${order.orderNo} saved and moved to Material Receiving.`)
       }
     } catch (err: any) {
       console.error("Error submitting indent-creation:", err)
-      toast.error(`Error: ${err.message}`, { id: loadingToast })
-    } finally {
+      toast.error(`Error: ${err.message}`)
       setIsSubmitting(false)
+      return
+    }
+    setIsSubmitting(false)
+    setIsDialogOpen(false)
+    setSelectedOrder(null)
+    fetchPendingOrders()
+    // Step 2: PFMS in the background; the corner toast spins until PFMS answers.
+    sendToPfms(indentId, order.orderNo, payload)
+  }
+
+  const sendToPfms = async (indentId: string, orderNo: string, payload: Record<string, any>) => {
+    setPfmsSending((prev) => new Set(prev).add(indentId))
+    fetchMaterialReceivedOrders()
+    const loadingToast = toast.loading(`Sending ${orderNo} indent to Purchase…`)
+    try {
+      const response = await fetch("/api/otp-supabase/indent-creation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...payload, retry: true }),
+      })
+      const result = await response.json()
+      if (!result.success) throw new Error(result.error || "Purchase request failed")
+      if (result.pfmsStatus === "created") {
+        const nos: string[] = result.pfmsIndentNos
+        toast.success(`${orderNo}: ${nos.length} Purchase indent${nos.length > 1 ? "s" : ""} created`, { description: nos.join(", "), id: loadingToast })
+      } else {
+        toast.error(result.pfmsStatus === "not_configured" ? `${orderNo}: NOT sent to Purchase — Purchase is not configured` : `${orderNo}: NOT sent to Purchase`, {
+          description: `${result.pfmsError || "Request failed"}. Use Retry Purchase in Material Receiving.`,
+          duration: 12000,
+          id: loadingToast,
+        })
+      }
+    } catch (err: any) {
+      toast.error(`${orderNo}: NOT sent to Purchase`, { description: `${err.message}. Use Retry Purchase in Material Receiving.`, duration: 12000, id: loadingToast })
+    } finally {
+      setPfmsSending((prev) => {
+        const next = new Set(prev)
+        next.delete(indentId)
+        return next
+      })
+      fetchMaterialReceivedOrders()
     }
   }
 
@@ -475,9 +513,9 @@ export default function IndentCreationPage() {
             >
               Process
             </Button>
-            {order.pfmsFailed && (
+            {order.pfmsFailed && !pfmsSending.has(order.indentId) && (
               <Button size="sm" variant="outline" onClick={() => handleRetry(order)} title={order.pfmsError} className="h-7 px-2.5 text-xs font-medium">
-                Retry PFMS
+                Retry Purchase
               </Button>
             )}
           </div>
@@ -488,8 +526,10 @@ export default function IndentCreationPage() {
             <Eye className="h-3.5 w-3.5" />
             {order.pfmsIndentNos.length} {order.pfmsIndentNos.length > 1 ? "indents" : "indent"}
           </Button>
+        ) : pfmsSending.has(order.indentId) ? (
+          <StatusBadge tone="info"><RefreshCw className="mr-1 inline h-3 w-3 animate-spin" />Sending to Purchase…</StatusBadge>
         ) : order.pfmsFailed ? (
-          <span title={order.pfmsError}><StatusBadge tone="danger">Not sent to PFMS</StatusBadge></span>
+          <span title={order.pfmsError}><StatusBadge tone="danger">Not sent to Purchase</StatusBadge></span>
         ) : (
           ""
         )
@@ -749,10 +789,10 @@ export default function IndentCreationPage() {
         <Dialog open={isDialogOpen} onOpenChange={(o) => !isSubmitting && setIsDialogOpen(o)}>
           <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>{isRetry ? "Retry PFMS indent" : "Process Indent Creation"}</DialogTitle>
+              <DialogTitle>{isRetry ? "Retry Purchase indent" : "Process Indent Creation"}</DialogTitle>
               <DialogDescription>
                 {isRetry
-                  ? `PFMS didn't accept this indent${selectedOrder?.pfmsError ? `: ${selectedOrder.pfmsError}` : ""}. Submitting sends the same details to PFMS again.`
+                  ? `Purchase didn't accept this indent${selectedOrder?.pfmsError ? `: ${selectedOrder.pfmsError}` : ""}. Submitting sends the same details to Purchase again.`
                   : "Shortage qty will go to Material Receiving, and an indent will be raised for it."}
               </DialogDescription>
             </DialogHeader>
@@ -885,10 +925,10 @@ export default function IndentCreationPage() {
                   {isSubmitting ? (
                     <>
                       <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
-                      Sending to PFMS…
+                      {isRetry ? "Preparing…" : "Saving…"}
                     </>
                   ) : isRetry ? (
-                    "Retry PFMS"
+                    "Retry Purchase"
                   ) : (
                     "Submit"
                   )}
@@ -947,7 +987,7 @@ export default function IndentCreationPage() {
           <DialogContent className="max-w-sm">
             <DialogHeader>
               <DialogTitle>Indent No.</DialogTitle>
-              <DialogDescription>Order {indentNosDialog?.orderNo} — one PFMS indent per item.</DialogDescription>
+              <DialogDescription>Order {indentNosDialog?.orderNo} — one Purchase indent per item.</DialogDescription>
             </DialogHeader>
             <ul className="divide-y rounded-md border text-sm">
               {indentNosDialog?.nos.map((n) => (
@@ -959,9 +999,18 @@ export default function IndentCreationPage() {
 
         {/* Item List Dialog */}
         <Dialog open={itemListDialogOpen} onOpenChange={setItemListDialogOpen}>
-          <DialogContent className="max-w-md max-h-[85vh] flex flex-col overflow-hidden">
+          <DialogContent className={`${poStatus ? "max-w-3xl" : "max-w-md"} max-h-[85vh] flex flex-col overflow-hidden`}>
             <DialogHeader>
-              <DialogTitle>Item List</DialogTitle>
+              <div className="flex items-center justify-between gap-2 pr-6">
+                <DialogTitle>Item List</DialogTitle>
+                {poStatus && (
+                  <Button size="sm" variant="outline" className="h-7 gap-1.5 text-xs" disabled={poStatus.rows === null} onClick={() => loadPoStatus(poStatus.indentId)}>
+                    <RefreshCw className={`h-3.5 w-3.5 ${poStatus.rows === null ? "animate-spin" : ""}`} />
+                    {poStatus.rows === null ? "Syncing…" : "Sync PO status"}
+                  </Button>
+                )}
+              </div>
+              {poStatus?.error && <DialogDescription className="text-destructive">Purchase status unavailable: {poStatus.error}</DialogDescription>}
             </DialogHeader>
             <div className="flex-1 overflow-y-auto border rounded-md">
             <Table>
@@ -970,12 +1019,14 @@ export default function IndentCreationPage() {
                   <TableHead className="w-12">#</TableHead>
                   <TableHead>Item Name</TableHead>
                   <TableHead className="text-right">Qty</TableHead>
+                  {poStatus && <TableHead>PO</TableHead>}
+                  {poStatus && <TableHead>Status</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {itemListDialogItems.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={3} className="text-center text-muted-foreground">
+                    <TableCell colSpan={poStatus ? 5 : 3} className="text-center text-muted-foreground">
                       No items
                     </TableCell>
                   </TableRow>
@@ -985,6 +1036,37 @@ export default function IndentCreationPage() {
                       <TableCell className="text-muted-foreground">{idx + 1}</TableCell>
                       <TableCell>{item.item_name}</TableCell>
                       <TableCell className="text-right">{item.qty}</TableCell>
+                      {poStatus &&
+                        (() => {
+                          const links = (poStatus.rows || []).filter(
+                            (a: any) => (a.item_name || "").trim().toLowerCase() === (item.item_name || "").trim().toLowerCase()
+                          )
+                          if (poStatus.rows === null) return <TableCell colSpan={2} className="text-muted-foreground">Loading…</TableCell>
+                          if (links.length === 0) return <TableCell colSpan={2} className="text-muted-foreground">No PO yet</TableCell>
+                          return (
+                            <>
+                              <TableCell>
+                                {links.map((a: any, i: number) => (
+                                  <p key={i} className="whitespace-nowrap">{a.po_number} <span className="text-muted-foreground">({a.qty})</span></p>
+                                ))}
+                              </TableCell>
+                              <TableCell>
+                                {links.map((a: any, i: number) => (
+                                  <p key={i} className="whitespace-nowrap">
+                                    {a.status ? (
+                                      <StatusBadge tone={a.status.stage === "Material Received" ? "success" : /Cancelled|Rejected/.test(a.status.stage) ? "danger" : "info"}>
+                                        {a.status.stage}
+                                        {a.status.receivedQty > 0 ? ` ${a.status.receivedQty}` : a.status.liftedQty > 0 ? ` ${a.status.liftedQty}` : ""}
+                                      </StatusBadge>
+                                    ) : (
+                                      <span className="text-muted-foreground">-</span>
+                                    )}
+                                  </p>
+                                ))}
+                              </TableCell>
+                            </>
+                          )
+                        })()}
                     </TableRow>
                   ))
                 )}
