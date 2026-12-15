@@ -94,7 +94,10 @@ export async function POST(request: Request) {
       receivingLeadTime,
       inventoryPhotoUrl,
       remarks,
+      retry,
     } = body as {
+      // retry: re-send to PFMS a row that is already in Material Receiving but PFMS never accepted.
+      retry?: boolean
       indentId: string
       // The qty the user left on each item in the form (matched by item_name). 0 = not needed.
       items?: { item_name: string; qty: number | string }[]
@@ -116,15 +119,17 @@ export async function POST(request: Request) {
 
     const { data: indentRow, error: fetchError } = await supabase
       .from("otp_indent_creation")
-      .select("order_id, items, indent_created_at, material_received, order:otp_orders(order_no, crm_name, items)")
+      .select("order_id, items, indent_created_at, material_received, pfms_indent_nos, order:otp_orders(order_no, crm_name, items)")
       .eq("id", indentId)
       .maybeSingle()
     if (fetchError) throw fetchError
     if (!indentRow) {
       return NextResponse.json({ success: false, error: "Indent record not found" }, { status: 404 })
     }
-    if (indentRow.indent_created_at || indentRow.material_received) {
-      return NextResponse.json({ success: false, error: "Indent already processed" }, { status: 409 })
+    // A retry is only allowed while PFMS has no numbers for this row, so it can never raise a duplicate.
+    const retryable = retry && indentRow.indent_created_at && !indentRow.material_received && !indentRow.pfms_indent_nos?.length
+    if (!retryable && (indentRow.indent_created_at || indentRow.material_received)) {
+      return NextResponse.json({ success: false, error: retry ? "PFMS already has this indent" : "Indent already processed" }, { status: 409 })
     }
 
     // Items whose qty dropped to 0 (quotation reduced/removed after the
@@ -155,9 +160,8 @@ export async function POST(request: Request) {
     // Decided here from the real order list, never taken from the browser.
     const creationFor = indentCreationFor((indentRow as any).order?.items, liveItems)
 
-    // Best-effort — see lib/pfms.ts. Returns null (and is a no-op) while
-    // PFMS_CREATE_INDENT_URL is unset, same as before.
-    const generatedIndentNos = await tryCreatePfmsIndent({
+    // Best-effort — see lib/pfms.ts: a PFMS failure never blocks the save, it is recorded (pfms_error) and shown with a Retry.
+    const pfms = await tryCreatePfmsIndent({
       orderNo: (indentRow as any).order?.order_no || "",
       // pfms_indent_generation.createdBy = the order's CRM; .attachment = the Inventory Photo url.
       createdBy: (indentRow as any).order?.crm_name || null,
@@ -176,24 +180,22 @@ export async function POST(request: Request) {
         receiving_lead_time: receivingLeadTime ? Number(receivingLeadTime) : null,
         inventory_photo_url: inventoryPhotoUrl || null,
         remarks: remarks || null,
-        indent_created_at: new Date().toISOString(),
-        pfms_indent_no: generatedIndentNos?.[0] || null,
+        // A retry keeps the original submit time.
+        ...(retryable ? {} : { indent_created_at: new Date().toISOString() }),
+        // PFMS makes one indent per item (IN-123A, IN-123B...): keep all of them; pfms_indent_no = first, for older readers.
+        pfms_indent_nos: pfms.ids,
+        pfms_indent_no: pfms.ids?.[0] || null,
+        pfms_error: pfms.ids ? null : pfms.error || "PFMS request failed",
         items: liveItems,
       })
       .eq("id", indentId)
     if (updateError) throw updateError
 
-    // Lets the frontend show a toast distinguishing "PFMS not configured"
-    // from "PFMS call actually failed" — tryCreatePfmsIndent collapses both
-    // to null itself, so we check the env var separately here.
-    const pfmsConfigured = Boolean(process.env.PFMS_CREATE_INDENT_URL)
-    const pfmsSuccess = Array.isArray(generatedIndentNos) && generatedIndentNos.length > 0
-
     return NextResponse.json({
       success: true,
-      pfmsConfigured,
-      pfmsSuccess,
-      pfmsIndentNo: generatedIndentNos?.[0] || null,
+      pfmsStatus: pfms.ids ? "created" : process.env.PFMS_CREATE_INDENT_URL ? "failed" : "not_configured",
+      pfmsIndentNos: pfms.ids || [],
+      pfmsError: pfms.ids ? null : pfms.error,
     })
   } catch (err: any) {
     console.error("POST /api/otp-supabase/indent-creation exception:", err)

@@ -54,9 +54,10 @@ export async function tryCreatePfmsIndent(params: {
   warehouseLocation: string | null
   leadTime: number | null
   items: { item_code: string; item_name: string; qty: number }[]
-}): Promise<string[] | null> {
+}): Promise<{ ids: string[] | null; error?: string }> {
   const baseUrl = process.env.PFMS_CREATE_INDENT_URL
-  if (!baseUrl || params.items.length === 0) return null
+  if (!baseUrl) return { ids: null, error: "PFMS is not configured (PFMS_CREATE_INDENT_URL is not set)" }
+  if (params.items.length === 0) return { ids: null, error: "No items to send" }
   const cleanBaseUrl = baseUrl.replace(/\/$/, "")
 
   try {
@@ -85,16 +86,18 @@ export async function tryCreatePfmsIndent(params: {
         // note on this function: never used as a tracking/join key back here.
         remarks: `OTP Order: ${params.orderNo}`,
       }),
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(20000),
     })
-    const json = await res.json()
-    if (json.success && Array.isArray(json.generatedIds)) {
-      return json.generatedIds
-    }
+    const json = await res.json().catch(() => ({}))
+    if (json.success && Array.isArray(json.generatedIds)) return { ids: json.generatedIds }
     console.warn("PFMS create-indent call did not succeed:", json.error)
-    return null
-  } catch (err) {
+    return { ids: null, error: json.error || `PFMS returned HTTP ${res.status}` }
+  } catch (err: any) {
     console.warn("PFMS create-indent call failed (non-blocking):", err)
-    return null
+    // A timeout may still have created the indent on PFMS's side, so say so.
+    return {
+      ids: null,
+      error: err?.name === "TimeoutError" ? "PFMS did not respond in time (check PFMS for this order before retrying)" : err?.message || "PFMS request failed",
+    }
   }
 }

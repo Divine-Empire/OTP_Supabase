@@ -46,6 +46,7 @@ const indentFieldColumns = [
   { key: "inventoryPhoto", label: "Inventory Photo", searchable: false },
   { key: "remarks", label: "Remarks", searchable: true },
   { key: "indentCreatedAt", label: "Indent Created At", searchable: true },
+  { key: "pfmsIndentNo", label: "PFMS Indent No.", searchable: true },
 ]
 
 const pendingColumns = [{ key: "actions", label: "Actions", searchable: false }, ...baseColumns]
@@ -95,6 +96,8 @@ export default function IndentCreationPage() {
   const [crmNameFilter, setCrmNameFilter] = useState("all")
   const [currentTab, setCurrentTab] = useState(() => stageDeepLink().tab || "pending")
   const [isSubmitting, setIsSubmitting] = useState(false)
+  // The process form re-opened on a Material Receiving row whose PFMS indent failed.
+  const [isRetry, setIsRetry] = useState(false)
 
   const [visiblePendingColumns, setVisiblePendingColumns] = useState<Record<string, boolean>>(
     pendingColumns.reduce((acc, col) => ({ ...acc, [col.key]: true }), {})
@@ -227,9 +230,10 @@ export default function IndentCreationPage() {
   // The qty currently typed in the form, and what that makes the indent: Full-Order or Partial.
   const formItems = Object.entries(formQty).map(([item_name, qty]) => ({ item_name, qty: Number(qty) || 0 }))
   const allFormZero = formItems.length > 0 && formItems.every((it) => it.qty <= 0)
-  const creationFor = selectedOrder ? indentCreationFor(selectedOrder.orderItemsRaw, formItems.filter((it) => it.qty > 0)) : ""
+  const creationFor = isRetry ? selectedOrder?.indentCreationFor || "" : selectedOrder ? indentCreationFor(selectedOrder.orderItemsRaw, formItems.filter((it) => it.qty > 0)) : ""
 
   const handleProcess = (order: any) => {
+    setIsRetry(false)
     setSelectedOrder(order)
     setFormQty(Object.fromEntries((order.rawItems || []).map((it: any) => [it.item_name, String(it.qty ?? 0)])))
     setHideItems(true)
@@ -237,6 +241,19 @@ export default function IndentCreationPage() {
     setReceivingLeadTime("")
     setInventoryPhotoFile(null)
     setRemarks("")
+    setIsDialogOpen(true)
+  }
+
+  // Same form, prefilled with what was saved on the first submit; submitting only re-sends to PFMS.
+  const handleRetry = (order: any) => {
+    setIsRetry(true)
+    setSelectedOrder(order)
+    setFormQty(Object.fromEntries((order.rawItems || []).map((it: any) => [it.item_name, String(it.qty ?? 0)])))
+    setHideItems(true)
+    setWarehouseLocationValue(order.warehouseLocation || "")
+    setReceivingLeadTime(String(order.receivingLeadTime ?? ""))
+    setInventoryPhotoFile(null)
+    setRemarks(order.remarks || "")
     setIsDialogOpen(true)
   }
 
@@ -272,8 +289,10 @@ export default function IndentCreationPage() {
     }
 
     setIsSubmitting(true)
+    const loadingToast = toast.loading(isRetry ? "Re-sending indent to PFMS…" : "Saving indent and sending it to PFMS…")
     try {
-      let inventoryPhotoUrl = ""
+      // A retry keeps the photo already saved unless a new one is picked.
+      let inventoryPhotoUrl = isRetry ? selectedOrder.inventoryPhotoUrl || "" : ""
       if (inventoryPhotoFile) {
         const formData = new FormData()
         formData.append("file", inventoryPhotoFile)
@@ -295,6 +314,7 @@ export default function IndentCreationPage() {
           receivingLeadTime,
           inventoryPhotoUrl,
           remarks,
+          retry: isRetry,
         }),
       })
       const result = await response.json()
@@ -304,29 +324,24 @@ export default function IndentCreationPage() {
         setSelectedOrder(null)
         await Promise.all([fetchPendingOrders(), fetchMaterialReceivedOrders()])
 
-        // PFMS indent-generation outcome — separate from the save itself,
-        // which already succeeded by this point either way.
-        if (!result.pfmsConfigured) {
-          toast.message("Indent saved", {
-            description: "PFMS indent creation is not configured yet — recorded internally only.",
-          })
-        } else if (result.pfmsSuccess) {
-          toast.success("PFMS indent created", {
-            description: result.pfmsIndentNo ? `Indent No: ${result.pfmsIndentNo}` : undefined,
-          })
+        // The save itself always succeeded by here; PFMS is a separate outcome.
+        const saved = isRetry ? "" : `Order ${selectedOrder.orderNo} saved and moved to Material Receiving. `
+        if (result.pfmsStatus === "created") {
+          const nos: string[] = result.pfmsIndentNos
+          toast.success(`${nos.length} PFMS indent${nos.length > 1 ? "s" : ""} created`, { description: `${saved}${nos.join(", ")}`, id: loadingToast })
         } else {
-          toast.error("PFMS indent creation failed", {
-            description: "Saved here, but the request to Purchase-FMS-Supabase didn't go through.",
+          toast.error(result.pfmsStatus === "not_configured" ? "Indent NOT sent to PFMS — PFMS is not configured" : "Indent NOT sent to PFMS", {
+            description: `${saved}${result.pfmsError || "Request failed"}. Use Retry PFMS in Material Receiving.`,
+            duration: 12000,
+            id: loadingToast,
           })
         }
-
-        toast.success(`Order ${selectedOrder.orderNo} — indent created, moved to Material Receiving.`)
       } else {
         throw new Error(result.error || "Update failed")
       }
     } catch (err: any) {
       console.error("Error submitting indent-creation:", err)
-      toast.error(`Error: ${err.message}`)
+      toast.error(`Error: ${err.message}`, { id: loadingToast })
     } finally {
       setIsSubmitting(false)
     }
@@ -451,14 +466,23 @@ export default function IndentCreationPage() {
       }
       case "actionsMR":
         return (
-          <Button
-            size="sm"
-            onClick={() => handleProcessMR(order)}
-            className="h-7 px-2.5 text-xs font-medium bg-primary text-primary-foreground hover:bg-primary/90"
-          >
-            Process
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Button
+              size="sm"
+              onClick={() => handleProcessMR(order)}
+              className="h-7 px-2.5 text-xs font-medium bg-primary text-primary-foreground hover:bg-primary/90"
+            >
+              Process
+            </Button>
+            {order.pfmsFailed && (
+              <Button size="sm" variant="outline" onClick={() => handleRetry(order)} title={order.pfmsError} className="h-7 px-2.5 text-xs font-medium">
+                Retry PFMS
+              </Button>
+            )}
+          </div>
         )
+      case "pfmsIndentNo":
+        return value || (order.pfmsFailed ? <span title={order.pfmsError}><StatusBadge tone="danger">Not sent to PFMS</StatusBadge></span> : "")
       case "itemList":
         return (
           <Button
@@ -712,12 +736,14 @@ export default function IndentCreationPage() {
         </div>
 
         {/* Pending -> Material Received: Indent Creation process form */}
-        <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
+        <Dialog open={isDialogOpen} onOpenChange={(o) => !isSubmitting && setIsDialogOpen(o)}>
           <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>Process Indent Creation</DialogTitle>
+              <DialogTitle>{isRetry ? "Retry PFMS indent" : "Process Indent Creation"}</DialogTitle>
               <DialogDescription>
-                Shortage qty will go to Material Receiving, and an indent will be raised for it.
+                {isRetry
+                  ? `PFMS didn't accept this indent${selectedOrder?.pfmsError ? `: ${selectedOrder.pfmsError}` : ""}. Submitting sends the same details to PFMS again.`
+                  : "Shortage qty will go to Material Receiving, and an indent will be raised for it."}
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4">
@@ -824,6 +850,7 @@ export default function IndentCreationPage() {
                 <Label htmlFor="inventoryPhoto">Inventory Photo</Label>
                 <Input id="inventoryPhoto" type="file" accept="image/*" onChange={(e) => setInventoryPhotoFile(e.target.files?.[0] || null)} />
                 {inventoryPhotoFile && <p className="text-sm text-muted-foreground">Selected: {inventoryPhotoFile.name}</p>}
+                {isRetry && !inventoryPhotoFile && selectedOrder?.inventoryPhotoUrl && <p className="text-sm text-muted-foreground">Saved photo will be sent again unless you pick a new one.</p>}
               </div>
 
               <div className="space-y-2">
@@ -832,10 +859,10 @@ export default function IndentCreationPage() {
               </div>
 
               <div className="flex justify-end gap-2">
-                <Button variant="outline" onClick={() => setIsDialogOpen(false)}>
+                <Button variant="outline" disabled={isSubmitting} onClick={() => setIsDialogOpen(false)}>
                   Cancel
                 </Button>
-                {allFormZero ? (
+                {allFormZero && !isRetry ? (
                   <Button
                     variant="destructive"
                     disabled={isSubmitting}
@@ -848,8 +875,10 @@ export default function IndentCreationPage() {
                   {isSubmitting ? (
                     <>
                       <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
-                      Processing...
+                      Sending to PFMS…
                     </>
+                  ) : isRetry ? (
+                    "Retry PFMS"
                   ) : (
                     "Submit"
                   )}
