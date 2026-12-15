@@ -1164,10 +1164,10 @@ export function mapIndentCreationRowToUI(row: any): any {
     inventoryPhotoUrl: row.inventory_photo_url || "",
     remarks: row.remarks || "",
     indentCreatedAt: formatDateTime(row.indent_created_at),
-    // PFMS makes one indent per item; older rows only have the first number in pfms_indent_no.
-    pfmsIndentNo: (row.pfms_indent_nos?.length ? row.pfms_indent_nos : row.pfms_indent_no ? [row.pfms_indent_no] : []).join(", "),
+    // PFMS makes one indent per item (IN-123A, IN-123B...).
+    pfmsIndentNos: (row.pfms_indent_nos || []) as string[],
     // In Material Receiving but PFMS never accepted it -> Retry.
-    pfmsFailed: !!row.indent_created_at && !row.material_received && !row.pfms_indent_nos?.length && !row.pfms_indent_no,
+    pfmsFailed: !!row.indent_created_at && !row.material_received && !row.pfms_indent_nos?.length,
     pfmsError: row.pfms_error || "",
 
     materialReceived: row.material_received || "",

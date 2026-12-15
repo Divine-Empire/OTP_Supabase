@@ -182,9 +182,8 @@ export async function POST(request: Request) {
         remarks: remarks || null,
         // A retry keeps the original submit time.
         ...(retryable ? {} : { indent_created_at: new Date().toISOString() }),
-        // PFMS makes one indent per item (IN-123A, IN-123B...): keep all of them; pfms_indent_no = first, for older readers.
+        // PFMS makes one indent per item (IN-123A, IN-123B...): keep all of them.
         pfms_indent_nos: pfms.ids,
-        pfms_indent_no: pfms.ids?.[0] || null,
         pfms_error: pfms.ids ? null : pfms.error || "PFMS request failed",
         items: liveItems,
       })

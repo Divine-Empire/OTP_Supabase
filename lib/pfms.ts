@@ -8,7 +8,7 @@
 // stored purely as an audit reference). If PFMS_CREATE_INDENT_URL isn't
 // configured, or the call fails for any reason (network, item not yet
 // registered in PFMS's Item Master, etc.), we just skip it and leave
-// pfms_indent_no null.
+// pfms_indent_nos null (and pfms_error says why).
 //
 // Called from indent-creation/route.ts's POST (the process-form submit
 // that moves a row from Pending to the Material Received tab) — once per

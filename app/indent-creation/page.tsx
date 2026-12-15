@@ -46,7 +46,7 @@ const indentFieldColumns = [
   { key: "inventoryPhoto", label: "Inventory Photo", searchable: false },
   { key: "remarks", label: "Remarks", searchable: true },
   { key: "indentCreatedAt", label: "Indent Created At", searchable: true },
-  { key: "pfmsIndentNo", label: "PFMS Indent No.", searchable: true },
+  { key: "pfmsIndentNos", label: "Indent No.", searchable: true },
 ]
 
 const pendingColumns = [{ key: "actions", label: "Actions", searchable: false }, ...baseColumns]
@@ -90,6 +90,7 @@ export default function IndentCreationPage() {
   const [isMRDialogOpen, setIsMRDialogOpen] = useState(false)
   const [materialReceivedValue, setMaterialReceivedValue] = useState("")
 
+  const [indentNosDialog, setIndentNosDialog] = useState<{ orderNo: string; nos: string[] } | null>(null)
   const [itemListDialogOpen, setItemListDialogOpen] = useState(false)
   const [itemListDialogItems, setItemListDialogItems] = useState<any[]>([])
   const [searchTerm, setSearchTerm] = useState(() => stageDeepLink().q)
@@ -481,8 +482,17 @@ export default function IndentCreationPage() {
             )}
           </div>
         )
-      case "pfmsIndentNo":
-        return value || (order.pfmsFailed ? <span title={order.pfmsError}><StatusBadge tone="danger">Not sent to PFMS</StatusBadge></span> : "")
+      case "pfmsIndentNos":
+        return order.pfmsIndentNos.length ? (
+          <Button size="sm" variant="ghost" className="h-7 gap-1.5 px-2 text-xs text-brand-700 hover:bg-accent" onClick={() => setIndentNosDialog({ orderNo: order.orderNo, nos: order.pfmsIndentNos })}>
+            <Eye className="h-3.5 w-3.5" />
+            {order.pfmsIndentNos.length} {order.pfmsIndentNos.length > 1 ? "indents" : "indent"}
+          </Button>
+        ) : order.pfmsFailed ? (
+          <span title={order.pfmsError}><StatusBadge tone="danger">Not sent to PFMS</StatusBadge></span>
+        ) : (
+          ""
+        )
       case "itemList":
         return (
           <Button
@@ -929,6 +939,21 @@ export default function IndentCreationPage() {
                 </Button>
               </div>
             </div>
+          </DialogContent>
+        </Dialog>
+
+        {/* Indent numbers PFMS returned for this row (one per item) */}
+        <Dialog open={!!indentNosDialog} onOpenChange={(o) => !o && setIndentNosDialog(null)}>
+          <DialogContent className="max-w-sm">
+            <DialogHeader>
+              <DialogTitle>Indent No.</DialogTitle>
+              <DialogDescription>Order {indentNosDialog?.orderNo} — one PFMS indent per item.</DialogDescription>
+            </DialogHeader>
+            <ul className="divide-y rounded-md border text-sm">
+              {indentNosDialog?.nos.map((n) => (
+                <li key={n} className="px-3 py-2 font-medium">{n}</li>
+              ))}
+            </ul>
           </DialogContent>
         </Dialog>
 
