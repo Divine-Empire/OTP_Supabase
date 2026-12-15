@@ -56,7 +56,7 @@ export async function tryCreatePfmsIndent(params: {
   items: { item_code: string; item_name: string; qty: number }[]
 }): Promise<{ ids: string[] | null; error?: string }> {
   const baseUrl = process.env.PFMS_CREATE_INDENT_URL
-  if (!baseUrl) return { ids: null, error: "Purchase is not configured (PFMS_CREATE_INDENT_URL is not set)" }
+  if (!baseUrl) return { ids: null, error: "Purchase link is not configured (PFMS_CREATE_INDENT_URL is not set)" }
   if (params.items.length === 0) return { ids: null, error: "No items to send" }
   const cleanBaseUrl = baseUrl.replace(/\/$/, "")
 

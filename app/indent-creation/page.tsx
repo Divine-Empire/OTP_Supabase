@@ -368,7 +368,7 @@ export default function IndentCreationPage() {
         const nos: string[] = result.pfmsIndentNos
         toast.success(`${orderNo}: ${nos.length} Purchase indent${nos.length > 1 ? "s" : ""} created`, { description: nos.join(", "), id: loadingToast })
       } else {
-        toast.error(result.pfmsStatus === "not_configured" ? `${orderNo}: NOT sent to Purchase — Purchase is not configured` : `${orderNo}: NOT sent to Purchase`, {
+        toast.error(result.pfmsStatus === "not_configured" ? `${orderNo}: NOT sent to Purchase — Purchase link is not configured` : `${orderNo}: NOT sent to Purchase`, {
           description: `${result.pfmsError || "Request failed"}. Use Retry Purchase in Material Receiving.`,
           duration: 12000,
           id: loadingToast,
