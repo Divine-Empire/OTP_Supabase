@@ -29,10 +29,10 @@ import {
 //   mode "final" — the rest of the form, branching on the 11-way (+2
 //                  legacy) Transport Mode section (see lib/dispatch-mode.ts
 //                  and Database/62_dispatch_mode_11way.sql), plus the Bilty
-//                  section (Freight/Hamali/Parking Charge + Bilty/Docket
+//                  section (Bilty/Docket
 //                  files — what the removed Bilty Upload stage used to
 //                  collect, Database/65_remove_bilty_upload_stage.sql).
-//                  Freight Charge + at least one Bilty/Docket file are
+//                  At least one Bilty/Docket file are
 //                  mandatory for every non-receiving section, optional for
 //                  Customer Pickup / the 2 legacy receiving modes. Always
 //                  sets client_confirmation_planned (straight to Client
@@ -40,9 +40,9 @@ import {
 //                  (creating the row directly if no draft ever existed) —
 //                  only now does it count as History.
 //
-// Pending: otp_make_invoice.packaging_transport_planned IS NOT NULL AND
-//          either no otp_packaging_transport row yet, OR one exists with
-//          status='draft'.
+// Pending (Database/106): a live Pre-Invoice wave (invoice made or not) with no
+//          otp_packaging_transport row yet = Pending (Packaging); a draft row (docs
+//          saved) = Pending (Dispatch). Dispatch Details need the invoice upload.
 // History: a matching otp_packaging_transport row exists with
 //          status='submitted'.
 export async function GET(request: Request) {
@@ -86,7 +86,7 @@ export async function GET(request: Request) {
     const draftRows = await fetchAllRows((from, to) =>
       supabase
         .from("otp_packaging_transport")
-        .select("*, order:otp_orders(*), makeInvoice:otp_make_invoice(invoice_number, invoice_date, invoice_upload_url, items, packaging_transport_planned, created_at)")
+        .select("*, order:otp_orders(*), makeInvoice:otp_make_invoice(invoice_number, invoice_date, invoice_upload_url, items, packaging_transport_planned, created_at), queue:otp_pre_invoice_queue(items, invoiced_at)")
         .eq("status", "draft")
         .order("created_at", { ascending: false })
         .order("id")
@@ -106,38 +106,32 @@ export async function POST(request: Request) {
     const body = await request.json()
     const {
       mode,
-      makeInvoiceId,
+      queueId,
       beforePhotoUrls,
       afterPhotoUrls,
       transportMode,
       fieldValues,
       receivingCopyUrl,
-      freightCharge,
-      hamaliCharge,
-      parkingCharge,
       biltyUploadUrls,
       transporterRemarks,
       dispatchStatus,
       notOkReason,
     } = body as {
       mode?: "draft" | "final"
-      makeInvoiceId: string
+      queueId: string // the Pre-Invoice wave
       beforePhotoUrls?: string[]
       afterPhotoUrls?: string[]
       transportMode?: string
       fieldValues?: Partial<Record<FieldKey, string>>
       receivingCopyUrl?: string
-      freightCharge?: string | number
-      hamaliCharge?: string | number
-      parkingCharge?: string | number
       biltyUploadUrls?: string[]
       transporterRemarks?: string
       dispatchStatus?: string
       notOkReason?: string
     }
 
-    if (!makeInvoiceId) {
-      return NextResponse.json({ success: false, error: "Missing makeInvoiceId" }, { status: 400 })
+    if (!queueId) {
+      return NextResponse.json({ success: false, error: "Missing queueId" }, { status: 400 })
     }
 
     const isDraft = mode === "draft"
@@ -162,9 +156,6 @@ export async function POST(request: Request) {
         }
       }
       if (isBiltyRequired(section)) {
-        if (freightCharge === undefined || freightCharge === null || String(freightCharge).trim() === "") {
-          return NextResponse.json({ success: false, error: "Freight Charge is required" }, { status: 400 })
-        }
         if (!Array.isArray(biltyUploadUrls) || biltyUploadUrls.length === 0) {
           return NextResponse.json({ success: false, error: "At least one Bilty / Docket file is required" }, { status: 400 })
         }
@@ -173,10 +164,24 @@ export async function POST(request: Request) {
 
     const supabase = getSupabaseAdmin()
 
+    const { data: queue, error: queueError } = await supabase
+      .from("otp_pre_invoice_queue").select("order_id").eq("id", queueId).eq("status", "invoiced").maybeSingle()
+    if (queueError) throw queueError
+    if (!queue) return NextResponse.json({ success: false, error: "Pre-Invoice wave not found" }, { status: 404 })
+
+    const { data: makeInvoice, error: miError } = await supabase
+      .from("otp_make_invoice").select("id, invoice_upload_url").eq("pre_invoice_queue_id", queueId).maybeSingle()
+    if (miError) throw miError
+
+    // Dispatch Details need the invoice; Documentation does not.
+    if (!isDraft && !makeInvoice?.invoice_upload_url) {
+      return NextResponse.json({ success: false, error: "Dispatch details can be filled only after the invoice is uploaded" }, { status: 400 })
+    }
+
     const { data: existingRow, error: existingError } = await supabase
       .from("otp_packaging_transport")
       .select("id, order_id, status")
-      .eq("make_invoice_id", makeInvoiceId)
+      .eq("pre_invoice_queue_id", queueId)
       .maybeSingle()
     if (existingError) throw existingError
 
@@ -203,21 +208,12 @@ export async function POST(request: Request) {
         return NextResponse.json({ success: true, data })
       }
 
-      const { data: makeInvoiceRow, error: miError } = await supabase
-        .from("otp_make_invoice")
-        .select("order_id")
-        .eq("id", makeInvoiceId)
-        .maybeSingle()
-      if (miError) throw miError
-      if (!makeInvoiceRow) {
-        return NextResponse.json({ success: false, error: "Make Invoice record not found" }, { status: 404 })
-      }
-
       const { data, error } = await supabase
         .from("otp_packaging_transport")
         .insert({
-          make_invoice_id: makeInvoiceId,
-          order_id: makeInvoiceRow.order_id,
+          pre_invoice_queue_id: queueId,
+          make_invoice_id: makeInvoice?.id ?? null,
+          order_id: queue.order_id,
           before_photo_urls: beforePhotoUrls || [],
           after_photo_urls: afterPhotoUrls || [],
           status: "draft",
@@ -252,9 +248,6 @@ export async function POST(request: Request) {
     const finalFields = {
       transport_mode: transportMode!.trim(),
       ...dynamicFields,
-      freight_charge: toNumberOrNull(freightCharge),
-      hamali_charge: toNumberOrNull(hamaliCharge),
-      parking_charge: toNumberOrNull(parkingCharge),
       bilty_upload_urls: Array.isArray(biltyUploadUrls) ? biltyUploadUrls : [],
       transporter_remarks: transporterRemarks || null,
       dispatch_status: dispatchStatus === "notokay" ? "notokay" : "okay",
@@ -269,7 +262,7 @@ export async function POST(request: Request) {
     if (existingRow) {
       const { data, error } = await supabase
         .from("otp_packaging_transport")
-        .update(finalFields)
+        .update({ ...finalFields, make_invoice_id: makeInvoice!.id })
         .eq("id", existingRow.id)
         .select()
         .single()
@@ -281,21 +274,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: "At least one Before Photo is required" }, { status: 400 })
     }
 
-    const { data: makeInvoiceRow, error: miError } = await supabase
-      .from("otp_make_invoice")
-      .select("order_id")
-      .eq("id", makeInvoiceId)
-      .maybeSingle()
-    if (miError) throw miError
-    if (!makeInvoiceRow) {
-      return NextResponse.json({ success: false, error: "Make Invoice record not found" }, { status: 404 })
-    }
-
     const { data, error } = await supabase
       .from("otp_packaging_transport")
       .insert({
-        make_invoice_id: makeInvoiceId,
-        order_id: makeInvoiceRow.order_id,
+        pre_invoice_queue_id: queueId,
+        make_invoice_id: makeInvoice!.id,
+        order_id: queue.order_id,
         ...finalFields,
       })
       .select()

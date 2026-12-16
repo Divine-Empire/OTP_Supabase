@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { RefreshCw, Eye, X } from "lucide-react"
+import { RefreshCw, Eye, X, SlidersHorizontal } from "lucide-react"
 import { useStageList } from "@/hooks/use-stage-list"
 import { useAuth } from "@/components/auth-provider"
 import { mapPackagingTransportPendingRowToUI, mapPackagingTransportHistoryRowToUI } from "@/lib/otp-utils"
@@ -180,6 +180,10 @@ export default function PackagingTransportPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [selectedOrder, setSelectedOrder] = useState<any>(null)
+  // Pending has two sections: Packaging (no documentation yet) and Dispatch (documentation saved, dispatch not submitted).
+  // Phones: the toolbar below can be folded away for more room.
+  const [controlsOpen, setControlsOpen] = useState(false)
+  const [pendingKind, setPendingKind] = useState<"packaging" | "dispatch">("packaging")
 
   const [beforePhotoFiles, setBeforePhotoFiles] = useState<File[]>([])
   const [afterPhotoFiles, setAfterPhotoFiles] = useState<File[]>([])
@@ -200,11 +204,8 @@ export default function PackagingTransportPage() {
   // ("Freight"/"Fare" depending on section).
   const [fieldValues, setFieldValues] = useState<Partial<Record<FieldKey, string>>>({})
   // Bilty section (what the removed Bilty Upload stage used to collect,
-  // Database/65_remove_bilty_upload_stage.sql). Freight Charge + at least one
+  // Database/65_remove_bilty_upload_stage.sql). At least one
   // Bilty/Docket file are mandatory unless the mode is a receiving one.
-  const [freightCharge, setFreightCharge] = useState("")
-  const [hamaliCharge, setHamaliCharge] = useState("")
-  const [parkingCharge, setParkingCharge] = useState("")
   const [biltyFiles, setBiltyFiles] = useState<File[]>([])
   const [existingBiltyUrls, setExistingBiltyUrls] = useState<string[]>([])
   const [transporterRemarks, setTransporterRemarks] = useState("")
@@ -227,7 +228,7 @@ export default function PackagingTransportPage() {
   const {
     currentTab,
     setCurrentTab,
-    tabs,
+    tabs: listTabs,
     searchTerm,
     setSearchTerm,
     crmNameFilter,
@@ -246,7 +247,7 @@ export default function PackagingTransportPage() {
     historyTotalPages,
     history,
   } = useStageList({
-    pendingRows: orders,
+    pendingRows: orders.filter((o) => !!o.isDraft === (pendingKind === "dispatch")),
     serverHistory: { url: "/api/otp-supabase/packaging-transport?status=history", map: mapPackagingTransportHistoryRowToUI },
     pendingColumns,
     historyColumns,
@@ -254,6 +255,18 @@ export default function PackagingTransportPage() {
     defaultHiddenColumns: DEFAULT_HIDDEN_COLUMNS,
     searchChip: true,
   })
+  const tabs = [
+    { id: "packaging", label: "Pending (Packaging)", count: orders.filter((o) => !o.isDraft).length },
+    { id: "dispatch", label: "Pending (Dispatch)", count: orders.filter((o) => o.isDraft).length },
+    listTabs[1],
+  ]
+  // Dispatch Details open only once the wave's invoice is uploaded.
+  const hasInvoice = !!selectedOrder?.invoiceCopyUrl
+  // Anything filled in Dispatch Details (Transport Mode is pre-filled from the order, so it does not count).
+  const dispatchTouched =
+    Object.values(fieldValues).some((v) => String(v || "").trim()) ||
+    biltyFiles.length + existingBiltyUrls.length > 0 ||
+    !!receivingCopyFile || !!existingReceivingCopyUrl || !!transporterRemarks.trim() || dispatchStatus === "notokay"
   // History is fetched a page at a time by the hook; these keep the page's older names.
   const processedOrders = history.rows
   const processedLoading = history.loading
@@ -320,9 +333,6 @@ export default function PackagingTransportPage() {
     // removed Bilty Upload stage already has its dispatch data, so prefill it.
     setExistingReceivingCopyUrl(order.draftReceivingCopyUrl || "")
     setFieldValues(order.draftFieldValues || {})
-    setFreightCharge(order.draftFreightCharge || "")
-    setHamaliCharge(order.draftHamaliCharge || "")
-    setParkingCharge(order.draftParkingCharge || "")
     setBiltyFiles([])
     setExistingBiltyUrls(order.draftBiltyUploadUrls || [])
     setTransporterRemarks(order.draftRemarks || "")
@@ -360,7 +370,7 @@ export default function PackagingTransportPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           mode: "draft",
-          makeInvoiceId: selectedOrder.makeInvoiceId || selectedOrder.id,
+          queueId: selectedOrder.queueId,
           beforePhotoUrls: [...existingBeforePhotoUrls, ...newBeforeUrls],
           afterPhotoUrls: [...existingAfterPhotoUrls, ...newAfterUrls],
         }),
@@ -371,7 +381,7 @@ export default function PackagingTransportPage() {
         setIsDialogOpen(false)
         setSelectedOrder(null)
         await fetchOrders()
-        toast.success(`Order ${selectedOrder.orderNo} — photos saved. Still pending; open again to complete the rest.`)
+        toast.success(`Order ${selectedOrder.orderNo} — documentation saved. It is now in Pending (Dispatch).`)
       } else {
         throw new Error(result.error || "Save failed")
       }
@@ -393,6 +403,8 @@ export default function PackagingTransportPage() {
       toast.error("Please upload at least one Before Photo (Packing).")
       return
     }
+    // Only Documentation filled (or no invoice yet): save it; the order waits in Pending (Dispatch).
+    if (!hasInvoice || !dispatchTouched) return handleSavePhotos()
     if (!transportMode) {
       toast.error("Please select a Transport Mode.")
       return
@@ -410,10 +422,6 @@ export default function PackagingTransportPage() {
       return
     }
     if (biltyRequired) {
-      if (!freightCharge.trim()) {
-        toast.error("Please enter the Freight Charge.")
-        return
-      }
       if (existingBiltyUrls.length + biltyFiles.length === 0) {
         toast.error("Please upload at least one Bilty / Docket file.")
         return
@@ -438,15 +446,12 @@ export default function PackagingTransportPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           mode: "final",
-          makeInvoiceId: selectedOrder.makeInvoiceId || selectedOrder.id,
+          queueId: selectedOrder.queueId,
           beforePhotoUrls: [...existingBeforePhotoUrls, ...newBeforeUrls],
           afterPhotoUrls: [...existingAfterPhotoUrls, ...newAfterUrls],
           transportMode,
           fieldValues,
           ...(receivingCopyField ? { receivingCopyUrl: existingReceivingCopyUrl || newReceivingCopyUrls[0] } : {}),
-          freightCharge,
-          hamaliCharge,
-          parkingCharge,
           biltyUploadUrls: [...existingBiltyUrls, ...newBiltyUrls],
           transporterRemarks,
           dispatchStatus,
@@ -499,7 +504,7 @@ export default function PackagingTransportPage() {
         )
       case "draftStatus":
         return order.isDraft ? (
-          <StatusBadge tone="warning">Photos Saved</StatusBadge>
+          <StatusBadge tone="warning">Documentation Saved</StatusBadge>
         ) : (
           <StatusBadge tone="neutral">New</StatusBadge>
         )
@@ -573,7 +578,8 @@ export default function PackagingTransportPage() {
   }
 
   const handleTabChange = (value: string) => {
-    setCurrentTab(value)
+    if (value !== "history") setPendingKind(value as "packaging" | "dispatch")
+    setCurrentTab(value === "history" ? "history" : "pending")
   }
 
   const handleRefresh = () => {
@@ -618,10 +624,23 @@ export default function PackagingTransportPage() {
         <div className="flex flex-wrap items-center gap-2">
           <StatusTabs
             tabs={tabs}
-            activeTab={currentTab}
+            activeTab={currentTab === "history" ? "history" : pendingKind}
             onChange={handleTabChange}
             variant="segmented"
+            compact
           />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setControlsOpen((o) => !o)}
+            aria-expanded={controlsOpen}
+            aria-label={controlsOpen ? "Hide controls" : "Show controls"}
+            className={`h-9 w-9 shrink-0 p-0 md:hidden ${controlsOpen ? "bg-accent" : "bg-card"}`}
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+          </Button>
+          <div className={`${controlsOpen ? "flex" : "hidden"} w-full flex-wrap items-center gap-2 md:contents`}>
           <FilterSearch
             value={searchTerm}
             onChange={setSearchTerm}
@@ -629,7 +648,7 @@ export default function PackagingTransportPage() {
             className="min-w-[220px] flex-1"
           />
           <div className="flex flex-wrap items-center gap-2">
-            <div className="w-[180px]">
+            <div className="w-full sm:w-[180px]">
               <Select value={crmNameFilter} onValueChange={setCrmNameFilter}>
                 <SelectTrigger className="h-9 text-xs border-input bg-card">
                   <SelectValue placeholder="All CRM Names" />
@@ -654,15 +673,17 @@ export default function PackagingTransportPage() {
             className="h-9 gap-1.5 text-xs font-medium border-input bg-card hover:bg-accent"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            <span>Refresh</span>
+            <span className="hidden sm:inline">Refresh</span>
           </Button>
           <ColumnSelector
+            iconOnly
             options={columnPanel.columns}
             visible={columnPanel.visible}
             onToggle={columnPanel.toggle}
             onSelectAll={columnPanel.showAll}
             onHideAll={columnPanel.hideAll}
           />
+          </div>
         </div>
 
         <FilterChips chips={activeChips} onClearAll={handleClearAllFilters} className="-mt-1" />
@@ -699,7 +720,7 @@ export default function PackagingTransportPage() {
               searchTerm
                 ? "No matching records found"
                 : currentTab === "pending"
-                ? "No pending packaging/transport records"
+                ? pendingKind === "dispatch" ? "No orders waiting for dispatch details" : "No orders waiting for packaging documentation"
                 : "No processed orders found"
             }
             emptyDescription={
@@ -740,6 +761,8 @@ export default function PackagingTransportPage() {
                 visibleColumns={columnPanel.visible}
                 record={order}
                 renderCellContent={renderCellContent}
+                previewCount={6}
+                headerKey="companyName"
               />
             )}
           />
@@ -747,18 +770,17 @@ export default function PackagingTransportPage() {
 
         {/* Process Dialog */}
         <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-          <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+          <DialogContent className="w-[calc(100vw-1rem)] max-w-2xl max-h-[92dvh] overflow-y-auto overflow-x-hidden p-4 sm:p-6 [&>*]:min-w-0">
             <DialogHeader>
               <DialogTitle>Packaging and Dispatch</DialogTitle>
-              <DialogDescription>Upload packaging photos and enter transportation details for this order</DialogDescription>
             </DialogHeader>
             <div className="space-y-6">
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
                 <div className="space-y-2">
                   <Label htmlFor="orderNo">Order No.</Label>
                   <Input id="orderNo" value={selectedOrder?.orderNo || ""} disabled />
                 </div>
-                <div className="space-y-2">
+                <div className="space-y-2 sm:col-span-3">
                   <Label htmlFor="companyName">Company Name</Label>
                   <Input id="companyName" value={selectedOrder?.companyName || ""} disabled />
                 </div>
@@ -774,6 +796,7 @@ export default function PackagingTransportPage() {
                     </Badge>
                   )}
                 </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <PhotoField
                   id="beforePhoto"
                   label={<>Before Photo (Packing) <span className="text-destructive font-bold">*</span></>}
@@ -792,6 +815,7 @@ export default function PackagingTransportPage() {
                   onAddFiles={(added) => setAfterPhotoFiles((prev) => [...prev, ...added])}
                   onRemoveFile={(i) => setAfterPhotoFiles((prev) => prev.filter((_, idx) => idx !== i))}
                 />
+                </div>
                 <div className="flex justify-end">
                   <Button type="button" variant="outline" size="sm" onClick={handleSavePhotos} disabled={isSavingPhotos || isSubmitting}>
                     {isSavingPhotos ? (
@@ -800,12 +824,20 @@ export default function PackagingTransportPage() {
                         Saving...
                       </>
                     ) : (
-                      "Save Photos"
+                      "Save Documentation"
                     )}
                   </Button>
                 </div>
               </div>
 
+              {/* Dispatch Details stay wrapped until the wave's invoice is uploaded. */}
+              {!hasInvoice && (
+                <div className="rounded-lg border border-dashed border-border bg-muted/30 p-4">
+                  <h3 className="text-sm font-semibold text-foreground">Dispatch Details</h3>
+                  <p className="mt-1 text-xs text-muted-foreground">Available once the invoice for this order is uploaded in Make Invoice.</p>
+                </div>
+              )}
+              {hasInvoice && (<>
               {/* Transport Mode — decides which section renders below */}
               <div className="space-y-2">
                 <Label htmlFor="transportMode">
@@ -833,7 +865,7 @@ export default function PackagingTransportPage() {
                 <h3 className="text-sm font-semibold text-foreground">
                   {isReceivingPath ? "Receiving's Section" : "Dispatch Details"}
                 </h3>
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   {sectionFields
                     .filter((def) => def.key !== "receiving_copy_url")
                     .map((def) => (
@@ -892,32 +924,6 @@ export default function PackagingTransportPage() {
                     rows={1}
                   />
                 </div>
-              </div>
-
-              {/* Bilty section: the same 4 fields the removed Bilty Upload stage
-                  collected. Freight Charge + Bilty/Docket are mandatory for every
-                  non-receiving mode, optional for Customer Pickup and the legacy
-                  receiving modes (see isBiltyRequired in lib/dispatch-mode.ts). */}
-              <div className="bg-card p-4 rounded-lg border border-border space-y-4">
-                <h3 className="text-sm font-semibold text-foreground">
-                  Bilty / Docket {!biltyRequired && <span className="font-normal text-muted-foreground">(optional for this mode)</span>}
-                </h3>
-                <div className="grid grid-cols-3 gap-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="freightCharge">
-                      Freight Charge {biltyRequired && <span className="text-destructive font-bold">*</span>}
-                    </Label>
-                    <Input id="freightCharge" type="number" value={freightCharge} onChange={(e) => setFreightCharge(e.target.value)} placeholder="0" />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="hamaliCharge">Hamali Charge</Label>
-                    <Input id="hamaliCharge" type="number" value={hamaliCharge} onChange={(e) => setHamaliCharge(e.target.value)} placeholder="0" />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="parkingCharge">Parking Charge</Label>
-                    <Input id="parkingCharge" type="number" value={parkingCharge} onChange={(e) => setParkingCharge(e.target.value)} placeholder="0" />
-                  </div>
-                </div>
                 <div className="space-y-2">
                   <Label htmlFor="biltyUpload">
                     Bilty / Docket Upload {biltyRequired && <span className="text-destructive font-bold">*</span>}
@@ -940,24 +946,21 @@ export default function PackagingTransportPage() {
                   />
                   {biltyFiles.length > 0 && <p className="text-xs text-muted-foreground">{biltyFiles.length} file(s) selected</p>}
                 </div>
-              </div>
-
-              {/* Dispatch Confirmation */}
-              <div className="bg-card p-4 rounded-lg border border-border space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="space-y-3 border-t border-border pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-foreground">Dispatch Confirmation</h3>
                   <div className="flex bg-muted/50 p-1 rounded-md border border-border">
                     <button
                       type="button"
                       onClick={() => setDispatchStatus("okay")}
-                      className={`px-6 py-2 rounded-md text-sm font-bold transition-all ${dispatchStatus === "okay" ? "bg-success text-success-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
+                      className={`px-4 sm:px-6 py-2 rounded-md text-sm font-bold transition-all ${dispatchStatus === "okay" ? "bg-success text-success-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
                     >
                       OKAY
                     </button>
                     <button
                       type="button"
                       onClick={() => setDispatchStatus("notokay")}
-                      className={`px-6 py-2 rounded-md text-sm font-bold transition-all ${dispatchStatus === "notokay" ? "bg-destructive text-destructive-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
+                      className={`px-4 sm:px-6 py-2 rounded-md text-sm font-bold transition-all ${dispatchStatus === "notokay" ? "bg-destructive text-destructive-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
                     >
                       NOT OKAY
                     </button>
@@ -977,13 +980,16 @@ export default function PackagingTransportPage() {
                     />
                   </div>
                 )}
+                </div>
               </div>
 
-              <div className="flex justify-end gap-2">
+              </>)}
+
+              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
                 <Button variant="outline" onClick={() => setIsDialogOpen(false)}>
                   Cancel
                 </Button>
-                <Button onClick={handleSubmit} disabled={isSubmitting}>
+                {hasInvoice && <Button onClick={handleSubmit} disabled={isSubmitting}>
                   {isSubmitting ? (
                     <>
                       <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
@@ -992,7 +998,7 @@ export default function PackagingTransportPage() {
                   ) : (
                     "Submit"
                   )}
-                </Button>
+                </Button>}
               </div>
             </div>
           </DialogContent>
@@ -1000,7 +1006,7 @@ export default function PackagingTransportPage() {
 
         {/* Item List Dialog */}
         <Dialog open={itemListDialogOpen} onOpenChange={setItemListDialogOpen}>
-          <DialogContent className="max-w-md max-h-[85vh] flex flex-col overflow-hidden">
+          <DialogContent className="w-[calc(100vw-1rem)] max-w-md max-h-[85dvh] flex flex-col overflow-hidden p-4 sm:p-6">
             <DialogHeader>
               <DialogTitle>Item List</DialogTitle>
             </DialogHeader>

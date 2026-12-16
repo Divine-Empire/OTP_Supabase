@@ -311,6 +311,8 @@ export async function POST(request: Request) {
         }
         case "make_invoice": {
           await supabase.from("otp_pre_invoice_queue").update({ make_invoice_planned: null }).eq("order_id", order.id).eq("status", "invoiced")
+          // docs-only packaging drafts of waves that never got an invoice
+          await supabase.from("otp_packaging_transport").delete().eq("order_id", order.id).eq("status", "draft").is("make_invoice_id", null)
           break
         }
         case "calibration": {

@@ -943,17 +943,22 @@ export function mapPackagingTransportPendingRowToUI(row: any): any {
   if (!row) return {}
 
   const order = row.order || {}
-  const isDraft = row.make_invoice_id !== undefined && row.make_invoice_id !== null
+  // Draft = docs saved (Pending Dispatch); the Pending (Packaging) view has no `status` column. Its id is the
+  // wave's id, and the invoice fields may be empty (wave not invoiced yet).
+  const isDraft = row.status === "draft"
   const makeInvoice = isDraft ? row.makeInvoice || {} : row
+  const queueId = isDraft ? row.pre_invoice_queue_id : row.id
+  const items = makeInvoice.items || row.queue?.items
 
   return {
-    id: isDraft ? row.make_invoice_id : row.id,
-    makeInvoiceId: isDraft ? row.make_invoice_id : row.id,
+    id: queueId,
+    queueId,
+    makeInvoiceId: row.make_invoice_id || null,
     packagingTransportId: isDraft ? row.id : undefined,
     orderId: order.id || row.order_id,
     orderNo: order.order_no || "",
     quotationNo: order.quotation_number || "",
-    timestamp: formatDateTime(isDraft ? makeInvoice.created_at : row.created_at),
+    timestamp: formatDateTime(isDraft ? makeInvoice.created_at || row.queue?.invoiced_at : row.created_at),
     companyName: order.company_name || "",
     crmName: order.crm_name || "",
     orderLocation: order.order_location || "",
@@ -994,8 +999,8 @@ export function mapPackagingTransportPendingRowToUI(row: any): any {
     draftParkingCharge: isDraft && row.parking_charge != null ? String(row.parking_charge) : "",
     draftBiltyUploadUrls: isDraft ? row.bilty_upload_urls || [] : [],
     planned: formatDateTime(makeInvoice.packaging_transport_planned),
-    items: (makeInvoice.items || []).map((it: any) => ({ name: it.item_name, qty: it.qty, itemCode: it.item_code })),
-    rawItems: makeInvoice.items || [],
+    items: (items || []).map((it: any) => ({ name: it.item_name, qty: it.qty, itemCode: it.item_code })),
+    rawItems: items || [],
   }
 }
 
