@@ -4,7 +4,7 @@
 // read from this single FIELD_DEFS catalogue so the two can never drift
 // apart on which fields a mode has or which ones are required.
 //
-// Every mode now goes straight to Client Confirmation (the Bilty Upload
+// Every mode now goes straight to Delivery Report (the Bilty Upload
 // stage no longer exists — Database/65_remove_bilty_upload_stage.sql). What
 // differs is only whether the Bilty section at the bottom of the form is
 // mandatory: Freight Charge + Bilty/Docket files are REQUIRED for every

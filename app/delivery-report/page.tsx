@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { RefreshCw, Eye } from "lucide-react"
 import { useStageList } from "@/hooks/use-stage-list"
 import { useAuth } from "@/components/auth-provider"
-import { mapClientConfirmationPendingRowToUI, mapClientConfirmationHistoryRowToUI } from "@/lib/otp-utils"
+import { mapDeliveryReportPendingRowToUI, mapDeliveryReportHistoryRowToUI } from "@/lib/otp-utils"
 import { MobileRecordCard } from "@/components/mobile-record-card"
 import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge } from "@/components/shared"
 import { toast } from "sonner"
@@ -46,7 +46,7 @@ const historyColumns = plannedActualFirst([
   { key: "actual", label: "Actual", searchable: true },
 ])
 
-export default function ClientConfirmationPage() {
+export default function DeliveryReportPage() {
   const [orders, setOrders] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -84,7 +84,7 @@ export default function ClientConfirmationPage() {
     history,
   } = useStageList({
     pendingRows: orders,
-    serverHistory: { url: "/api/otp-supabase/client-confirmation?status=history", map: mapClientConfirmationHistoryRowToUI },
+    serverHistory: { url: "/api/otp-supabase/delivery-report?status=history", map: mapDeliveryReportHistoryRowToUI },
     pendingColumns,
     historyColumns,
     currentUser,
@@ -99,15 +99,15 @@ export default function ClientConfirmationPage() {
     setLoading(true)
     setError(null)
     try {
-      const response = await fetch("/api/otp-supabase/client-confirmation?status=pending")
+      const response = await fetch("/api/otp-supabase/delivery-report?status=pending")
       const result = await response.json()
       if (result.success && Array.isArray(result.data)) {
-        setOrders(result.data.map(mapClientConfirmationPendingRowToUI))
+        setOrders(result.data.map(mapDeliveryReportPendingRowToUI))
       } else {
         setOrders([])
       }
     } catch (err: any) {
-      console.error("Error fetching client-confirmation pending queue:", err)
+      console.error("Error fetching delivery-report pending queue:", err)
       setError(err.message)
       setOrders([])
     } finally {
@@ -134,8 +134,8 @@ export default function ClientConfirmationPage() {
 
   const isFormValid = materialReceived !== "" && sitePersonName.trim() !== ""
 
-  // Submits Client Confirmation — inserts a row into
-  // otp_client_confirmation (one per otp_packaging_transport record), which is
+  // Submits Delivery Report — inserts a row into
+  // otp_delivery_report (one per otp_packaging_transport record), which is
   // what moves this order from Pending to History here. Terminal stage:
   // nothing downstream gets scheduled from here.
   const handleSubmit = async () => {
@@ -147,7 +147,7 @@ export default function ClientConfirmationPage() {
 
     setIsSubmitting(true)
     try {
-      const response = await fetch("/api/otp-supabase/client-confirmation", {
+      const response = await fetch("/api/otp-supabase/delivery-report", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -164,12 +164,12 @@ export default function ClientConfirmationPage() {
         setIsDialogOpen(false)
         setSelectedOrder(null)
         await fetchOrders()
-        toast.success(`Order ${selectedOrder.orderNo} — client confirmation recorded.`)
+        toast.success(`Order ${selectedOrder.orderNo} — delivery report recorded.`)
       } else {
         throw new Error(result.error || "Update failed")
       }
     } catch (err: any) {
-      console.error("Error submitting client-confirmation:", err)
+      console.error("Error submitting delivery-report:", err)
       toast.error(`Error: ${err.message}`)
     } finally {
       setIsSubmitting(false)
@@ -236,7 +236,7 @@ export default function ClientConfirmationPage() {
       <MainLayout>
         <div className="flex items-center justify-center h-64">
           <RefreshCw className="h-8 w-8 animate-spin" />
-          <span className="ml-2">Loading client confirmation queue...</span>
+          <span className="ml-2">Loading delivery report queue...</span>
         </div>
       </MainLayout>
     )
@@ -347,7 +347,7 @@ export default function ClientConfirmationPage() {
               searchTerm
                 ? "No matching records found"
                 : currentTab === "pending"
-                ? "No pending client confirmations"
+                ? "No pending delivery reports"
                 : "No processed orders found"
             }
             emptyDescription={
@@ -397,7 +397,7 @@ export default function ClientConfirmationPage() {
         <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
           <DialogContent className="max-w-lg">
             <DialogHeader>
-              <DialogTitle>Client Confirmation</DialogTitle>
+              <DialogTitle>Delivery Report</DialogTitle>
               <DialogDescription>Confirm delivery details for this order with the client</DialogDescription>
             </DialogHeader>
             <div className="space-y-4">

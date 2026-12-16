@@ -1057,12 +1057,12 @@ export function mapPackagingTransportHistoryRowToUI(row: any): any {
   }
 }
 
-// Maps a Pending row from /api/otp-supabase/client-confirmation (an
+// Maps a Pending row from /api/otp-supabase/delivery-report (an
 // otp_packaging_transport row, joined to its parent otp_orders +
 // otp_make_invoice — the pending source table, since no
-// otp_client_confirmation row exists yet) into the UI field names
-// client-confirmation/page.tsx expects.
-export function mapClientConfirmationPendingRowToUI(row: any): any {
+// otp_delivery_report row exists yet) into the UI field names
+// delivery-report/page.tsx expects.
+export function mapDeliveryReportPendingRowToUI(row: any): any {
   if (!row) return {}
 
   const order = row.order || {}
@@ -1086,17 +1086,17 @@ export function mapClientConfirmationPendingRowToUI(row: any): any {
     transporterName: row.transporter_name || "",
     receivingCopyUrl: row.receiving_copy_url || "",
     biltyNumber: row.reference_no || "",
-    planned: formatDateTime(row.client_confirmation_planned),
+    planned: formatDateTime(row.delivery_report_planned),
     items: (makeInvoice.items || []).map((it: any) => ({ name: it.item_name, qty: it.qty, itemCode: it.item_code })),
     rawItems: makeInvoice.items || [],
   }
 }
 
-// Maps a History row from /api/otp-supabase/client-confirmation (an
-// otp_client_confirmation row, joined to its parent otp_orders +
+// Maps a History row from /api/otp-supabase/delivery-report (an
+// otp_delivery_report row, joined to its parent otp_orders +
 // otp_packaging_transport + otp_make_invoice) into the UI field names
-// client-confirmation/page.tsx expects.
-export function mapClientConfirmationHistoryRowToUI(row: any): any {
+// delivery-report/page.tsx expects.
+export function mapDeliveryReportHistoryRowToUI(row: any): any {
   if (!row) return {}
 
   const order = row.order || {}
@@ -1124,7 +1124,7 @@ export function mapClientConfirmationHistoryRowToUI(row: any): any {
     sitePersonName: row.site_person_name || "",
     clientContactNumber: row.contact_number || "",
     createdBy: row.created_by || "",
-    planned: formatDateTime(packagingTransport.client_confirmation_planned),
+    planned: formatDateTime(packagingTransport.delivery_report_planned),
     actual: formatDateTime(row.created_at),
 
     items: (makeInvoice.items || []).map((it: any) => ({ name: it.item_name, qty: it.qty, itemCode: it.item_code })),

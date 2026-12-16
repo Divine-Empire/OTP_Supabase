@@ -13,7 +13,7 @@ const FALLBACK_TAT_MINUTES: Record<string, number> = {
   calibration: 7200,
   certi_hardcopy: 60,
   packaging_transport: 4320,
-  client_confirmation: 1440,
+  delivery_report: 1440,
 }
 
 // Reads a stage's configured TAT (Settings > TAT Management) in minutes.

@@ -108,10 +108,10 @@ const menuItems = [
     step: "packaging-transport",
   },
   {
-    href: "/client-confirmation",
-    label: "Client Confirmation",
+    href: "/delivery-report",
+    label: "Delivery Report",
     icon: UserCheck,
-    step: "client-confirmation",
+    step: "delivery-report",
   },
     {
       href: "/delivery-note",

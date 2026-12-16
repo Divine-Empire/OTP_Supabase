@@ -3,15 +3,15 @@ import { getSupabaseAdmin } from "@/lib/supabase"
 import { parseHistoryParams, applyHistoryFilters, pageJson , crmFacet } from "@/lib/history-filters"
 import { requestAccess, scopeRowsByAccess } from "@/lib/request-access"
 
-// Stage — Client Confirmation, the final stage.
+// Stage — Delivery Report, the final stage.
 //
 // Its only parent is otp_packaging_transport: every Packaging and Dispatch
-// submission sets client_confirmation_planned directly (the Bilty Upload
+// submission sets delivery_report_planned directly (the Bilty Upload
 // stage in between was removed — Database/65_remove_bilty_upload_stage.sql).
 //
-// Pending: otp_packaging_transport.client_confirmation_planned IS NOT NULL
-//          AND no matching otp_client_confirmation row yet.
-// History: a matching otp_client_confirmation row exists.
+// Pending: otp_packaging_transport.delivery_report_planned IS NOT NULL
+//          AND no matching otp_delivery_report row yet.
+// History: a matching otp_delivery_report row exists.
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url)
@@ -20,17 +20,17 @@ export async function GET(request: Request) {
 
     if (status === "history" && searchParams.has("page")) {
       // Server-paged History (hooks/use-stage-list.ts): one page per request, search /
-      // CRM filter / access rules applied in SQL on otp_v_client_confirmation_history.
+      // CRM filter / access rules applied in SQL on otp_v_delivery_report_history.
       const p = parseHistoryParams(searchParams, [], await requestAccess(request))
       const { data, error, count } = await applyHistoryFilters(
-        supabase.from("otp_v_client_confirmation_history").select("*", { count: "exact" }),
+        supabase.from("otp_v_delivery_report_history").select("*", { count: "exact" }),
         p
       )
         .order("created_at", { ascending: false })
         .order("id")
         .range(p.offset, p.to)
       if (error) throw error
-      return pageJson(data, count, p, await crmFacet(supabase, "otp_v_client_confirmation_history", p))
+      return pageJson(data, count, p, await crmFacet(supabase, "otp_v_delivery_report_history", p))
     }
 
     // History is server-paged only (?page=, see lib/history-filters.ts).
@@ -39,11 +39,11 @@ export async function GET(request: Request) {
     }
 
     const [doneRes, packagingRes] = await Promise.all([
-      supabase.from("otp_client_confirmation").select("packaging_transport_id"),
+      supabase.from("otp_delivery_report").select("packaging_transport_id"),
       supabase
         .from("otp_packaging_transport")
         .select("*, order:otp_orders(*), makeInvoice:otp_make_invoice(invoice_number, invoice_date, invoice_upload_url, items)")
-        .not("client_confirmation_planned", "is", null)
+        .not("delivery_report_planned", "is", null)
         .order("created_at", { ascending: false }),
     ])
     if (doneRes.error) throw doneRes.error
@@ -54,7 +54,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({ success: true, data: scopeRowsByAccess(data, await requestAccess(request)) })
   } catch (err: any) {
-    console.error("GET /api/otp-supabase/client-confirmation exception:", err)
+    console.error("GET /api/otp-supabase/delivery-report exception:", err)
     return NextResponse.json({ success: false, error: err.message }, { status: 500 })
   }
 }
@@ -93,7 +93,7 @@ export async function POST(request: Request) {
     }
 
     const { data, error } = await supabase
-      .from("otp_client_confirmation")
+      .from("otp_delivery_report")
       .insert({
         packaging_transport_id: packagingTransportId,
         order_id: parentRow.order_id,
@@ -109,7 +109,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ success: true, data })
   } catch (err: any) {
-    console.error("POST /api/otp-supabase/client-confirmation exception:", err)
+    console.error("POST /api/otp-supabase/delivery-report exception:", err)
     return NextResponse.json({ success: false, error: err.message }, { status: 500 })
   }
 }

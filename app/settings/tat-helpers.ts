@@ -23,7 +23,7 @@ export const TAT_STAGE_OPTIONS: TatStageOption[] = [
   { key: "calibration", label: "Calibration Certificate", plannedField: "otp_make_invoice.calibration_planned" },
   { key: "certi_hardcopy", label: "Certi. Hardcopy", plannedField: "otp_calibration_certificate.hardcopy_planned" },
   { key: "packaging_transport", label: "Packaging and Dispatch", plannedField: "otp_make_invoice.packaging_transport_planned" },
-  { key: "client_confirmation", label: "Client Confirmation", plannedField: "otp_packaging_transport.client_confirmation_planned" },
+  { key: "delivery_report", label: "Delivery Report", plannedField: "otp_packaging_transport.delivery_report_planned" },
 ]
 
 export interface DHM {

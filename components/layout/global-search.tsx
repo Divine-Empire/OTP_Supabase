@@ -18,7 +18,7 @@ const STAGES: Record<string, { href: string; step: string }> = {
   make_invoice: { href: "/make-invoice", step: "make-invoice" },
   calibration: { href: "/calibration", step: "calibration" },
   packaging_transport: { href: "/packaging-transport", step: "packaging-transport" },
-  client_confirmation: { href: "/client-confirmation", step: "client-confirmation" },
+  delivery_report: { href: "/delivery-report", step: "delivery-report" },
 }
 
 // How long typing must pause before a search is sent.

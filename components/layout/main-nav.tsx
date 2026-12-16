@@ -56,8 +56,8 @@ const PAGE_METADATA: Record<string, { title: string; description: string }> = {
     title: "Packaging and Dispatch",
     description: "Driver assignment, photo verification, and freight preparation",
   },
-  "/client-confirmation": {
-    title: "Client Confirmation",
+  "/delivery-report": {
+    title: "Delivery Report",
     description: "Verify physical site receipt and on-site contact details",
   },
   "/delivery-note": {

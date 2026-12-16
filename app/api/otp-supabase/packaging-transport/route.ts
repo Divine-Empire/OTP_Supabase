@@ -35,7 +35,7 @@ import {
 //                  At least one Bilty/Docket file are
 //                  mandatory for every non-receiving section, optional for
 //                  Customer Pickup / the 2 legacy receiving modes. Always
-//                  sets client_confirmation_planned (straight to Client
+//                  sets delivery_report_planned (straight to Client
 //                  Confirmation) and flips status to 'submitted'
 //                  (creating the row directly if no draft ever existed) —
 //                  only now does it count as History.
@@ -242,7 +242,7 @@ export async function POST(request: Request) {
       }
     }
 
-    // Straight to Client Confirmation for every mode — the old Bilty Upload
+    // Straight to Delivery Report for every mode — the old Bilty Upload
     // stage (and its bilty_upload_planned date) no longer exists. The Bilty
     // section's own requirement is enforced above.
     const finalFields = {
@@ -254,7 +254,7 @@ export async function POST(request: Request) {
       not_ok_reason: dispatchStatus === "notokay" ? notOkReason || null : null,
       created_by: actorName,
       status: "submitted",
-      client_confirmation_planned: addTatMinutes(new Date(), await getStageTatMinutes("client_confirmation")),
+      delivery_report_planned: addTatMinutes(new Date(), await getStageTatMinutes("delivery_report")),
       ...(beforePhotoUrls ? { before_photo_urls: beforePhotoUrls } : {}),
       ...(afterPhotoUrls ? { after_photo_urls: afterPhotoUrls } : {}),
     }

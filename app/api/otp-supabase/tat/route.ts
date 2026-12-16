@@ -15,7 +15,7 @@ const STAGE_ORDER: Record<string, number> = {
   calibration: 9,
   certi_hardcopy: 10,
   packaging_transport: 11,
-  client_confirmation: 12,
+  delivery_report: 12,
 }
 
 const DEFAULT_STAGES = [
@@ -30,7 +30,7 @@ const DEFAULT_STAGES = [
   { stage_key: "calibration", stage_label: "Calibration Certificate", tat_minutes: 7200, description: "otp_make_invoice.calibration_planned — 5 days from Make Invoice (calibration_required only)" },
   { stage_key: "certi_hardcopy", stage_label: "Certi. Hardcopy", tat_minutes: 60, description: "otp_calibration_certificate.hardcopy_planned — 1 hour from Calibration Certificate (Cert. Hardcopy Req. = Yes only)" },
   { stage_key: "packaging_transport", stage_label: "Packaging and Dispatch", tat_minutes: 4320, description: "otp_make_invoice.packaging_transport_planned — 3 days from Make Invoice" },
-  { stage_key: "client_confirmation", stage_label: "Client Confirmation", tat_minutes: 1440, description: "otp_packaging_transport.client_confirmation_planned — 1 day from Packaging and Dispatch" },
+  { stage_key: "delivery_report", stage_label: "Delivery Report", tat_minutes: 1440, description: "otp_packaging_transport.delivery_report_planned — 1 day from Packaging and Dispatch" },
 ]
 
 export async function GET() {

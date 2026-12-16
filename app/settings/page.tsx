@@ -60,7 +60,7 @@ const allSteps = [
   { id: "calibration", label: "Calibration Certificate" },
   { id: "certificate-hardcopy", label: "Certi. Hardcopy" },
   { id: "packaging-transport", label: "Packaging and Dispatch" },
-  { id: "client-confirmation", label: "Client Confirmation" },
+  { id: "delivery-report", label: "Delivery Report" },
   { id: "delivery-note", label: "Delivery Note" },
   { id: "credit-note", label: "Credit Note" },
   { id: "order-cancel", label: "Order Cancel" },

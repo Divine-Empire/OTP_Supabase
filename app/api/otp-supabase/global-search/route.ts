@@ -5,7 +5,7 @@ import { requestAccess } from "@/lib/request-access"
 // Global search by Order No. / Quotation No. (Database/86): for each matching order, the stages
 // with a pending wave right now and the last completed stage, per order and per wave. One call to
 // otp_order_trace, read live from the stage tables (no cache), with the caller's CRM / location
-// access applied inside the query. Order Acceptable .. Client Confirmation only.
+// access applied inside the query. Order Acceptable .. Delivery Report only.
 export async function GET(request: Request) {
   try {
     const access = await requestAccess(request)
