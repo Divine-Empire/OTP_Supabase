@@ -1,194 +1,93 @@
 "use client"
 
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { Badge } from "@/components/ui/badge"
-import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip, BarChart, Bar, XAxis, YAxis, CartesianGrid } from "recharts"
-import { ShoppingCart, CalendarDays, Hourglass, IndianRupee, Receipt } from "lucide-react"
-import { DashboardHeader } from "@/components/dashboard/dashboard-header"
-import { MonthlyTrendChart } from "@/components/dashboard/charts/monthly-trend-chart"
-import { LoadingSpinner } from "@/components/dashboard/loading-spinner"
+import { useCallback, useEffect, useState } from "react"
+import { AlertTriangle, CalendarClock, CalendarDays, CheckCircle2, Flame, History, PencilLine, RefreshCw, Truck } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { DelayReportCard } from "@/components/dashboard/delay-report-card"
 import { ErrorDisplay } from "@/components/dashboard/error-display"
-import { MetricCard } from "@/components/dashboard/metrics-cards"
-import { useDashboardData } from "@/hooks/use-dashboard-data"
+import { LoadingSpinner } from "@/components/dashboard/loading-spinner"
+import { MetricCard, type MetricTone } from "@/components/dashboard/metrics-cards"
+import { MultiSelect } from "@/components/dashboard/multi-select"
 import { MainLayout } from "@/components/layout/main-layout"
 
-const PIE_COLORS = ["#2274B8", "#E8702A", "#6C5CC9", "#6A9E0A", "#D6578C", "#B07D00", "#8A9BB0"]
+const CARDS: { key: string; title: string; subtitle: string; tone: MetricTone; icon: React.ReactNode }[] = [
+  { key: "plToday", title: "Total Orders for the day", subtitle: "Pending in Packing List", tone: "info", icon: <CalendarDays className="h-5 w-5" /> },
+  { key: "plOverdue", title: "Previous Pending Orders", subtitle: "Still pending in Packing List", tone: "destructive", icon: <AlertTriangle className="h-5 w-5" /> },
+  { key: "plTodayMoved", title: "Today's Pending for Invoicing", subtitle: "A wave went to Pre-Invoice today", tone: "success", icon: <CheckCircle2 className="h-5 w-5" /> },
+  { key: "movedOverdue", title: "Previous Pending for Invoicing", subtitle: "Late orders cleared today", tone: "lime", icon: <History className="h-5 w-5" /> },
+  { key: "pdToday", title: "Today's Pending Dispatch", subtitle: "Pending in Packaging and Dispatch", tone: "info", icon: <Truck className="h-5 w-5" /> },
+  { key: "pdOverdue", title: "Previous Pending Dispatch", subtitle: "Still pending in Packaging and Dispatch", tone: "destructive", icon: <CalendarClock className="h-5 w-5" /> },
+  { key: "editRequests", title: "Pending Update Requests", subtitle: "Not yet applied in PL History", tone: "warning", icon: <PencilLine className="h-5 w-5" /> },
+  { key: "plHighPriority", title: "Urgent Orders for the day", subtitle: "Still pending in Packing List", tone: "brand", icon: <Flame className="h-5 w-5" /> },
+]
 
-function formatCurrency(value: number) {
-  return `₹${value.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`
-}
+interface Options { crms: string[]; locations: string[] }
 
 export default function OrderDispatchDashboard() {
-  const { dashboardData, loading, error, fetchAllData } = useDashboardData()
+  const [counts, setCounts] = useState<Record<string, number> | null>(null)
+  const [options, setOptions] = useState<Options>({ crms: [], locations: [] })
+  const [crms, setCrms] = useState<string[]>([])
+  const [locations, setLocations] = useState<string[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
-  if (loading) {
-    return (
-      <MainLayout>
-        <LoadingSpinner />
-      </MainLayout>
-    )
+  // First call sends no filter: the server answers with this login's default selection.
+  const load = useCallback(async (sel?: { crms: string[]; locations: string[] }, opts?: Options) => {
+    setLoading(true)
+    setError(null)
+    try {
+      const qs = new URLSearchParams()
+      if (sel && opts) {
+        for (const [key, picked, all] of [["crm", sel.crms, opts.crms], ["location", sel.locations, opts.locations]] as const) {
+          if (picked.length === all.length) qs.append(key, "*")
+          else picked.forEach((v) => qs.append(key, v))
+        }
+      }
+      const res = await fetch(`/api/otp-supabase/dashboard?${qs}`)
+      const json = await res.json()
+      if (!json.success) throw new Error(json.error || "Failed to load dashboard")
+      setCounts(json.data)
+      setOptions(json.options)
+      setCrms(json.applied.crms ?? json.options.crms)
+      setLocations(json.applied.locations ?? json.options.locations)
+    } catch (e: any) {
+      setError(e.message || "Failed to load dashboard")
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => { load() }, [load])
+
+  const change = (next: { crms: string[]; locations: string[] }) => {
+    setCrms(next.crms)
+    setLocations(next.locations)
+    load(next, options)
   }
 
-  if (error) {
-    return (
-      <MainLayout>
-        <ErrorDisplay error={error} onRetry={fetchAllData} />
-      </MainLayout>
-    )
-  }
+  if (!counts && loading) return <MainLayout><LoadingSpinner /></MainLayout>
+  if (!counts) return <MainLayout><ErrorDisplay error={error || "Failed to load dashboard"} onRetry={() => load()} /></MainLayout>
 
   return (
     <MainLayout>
-      <div className="bg-background p-6">
+      <div className="bg-background">
         <div className="max-w-7xl mx-auto space-y-6">
-          <DashboardHeader onRefresh={fetchAllData} />
+          <div className="flex flex-wrap items-center gap-2">
+            <MultiSelect label="CRMs" options={options.crms} value={crms} onChange={(v) => change({ crms: v, locations })} />
+            <MultiSelect label="Locations" options={options.locations} value={locations} onChange={(v) => change({ crms, locations: v })} disabled={options.locations.length < 2} />
+            <Button variant="outline" size="icon" className="h-9 w-9" aria-label="Refresh data" onClick={() => load({ crms, locations }, options)} disabled={loading}>
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+            </Button>
+            {error && <span className="text-sm text-destructive">{error}</span>}
+          </div>
 
-          {/* KPI Cards */}
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-            <MetricCard
-              title="Total Orders"
-              value={dashboardData.totalOrders}
-              subtitle="All orders"
-              tone="brand"
-              icon={<ShoppingCart className="h-5 w-5" />}
-            />
-            <MetricCard
-              title="Orders This Month"
-              value={dashboardData.ordersThisMonth}
-              subtitle="Converted this month"
-              tone="info"
-              icon={<CalendarDays className="h-5 w-5" />}
-            />
-            <MetricCard
-              title="Pending Across Pipeline"
-              value={dashboardData.totalPending}
-              subtitle="Sum of stage pending queues"
-              tone="warning"
-              icon={<Hourglass className="h-5 w-5" />}
-            />
-            <MetricCard
-              title="Total Order Value"
-              value={formatCurrency(dashboardData.totalOrderValue)}
-              subtitle="Sum of order amounts"
-              tone="brand"
-              icon={<IndianRupee className="h-5 w-5" />}
-            />
-            <MetricCard
-              title="Invoiced Revenue"
-              value={formatCurrency(dashboardData.totalInvoicedRevenue)}
-              subtitle="From Make Invoice"
-              tone="lime"
-              icon={<Receipt className="h-5 w-5" />}
-            />
+          <div className={`grid gap-4 sm:grid-cols-2 lg:grid-cols-4 transition-opacity ${loading ? "opacity-60" : ""}`}>
+            {CARDS.map(({ key, ...c }) => (
+              <MetricCard key={key} {...c} value={counts[key] ?? 0} />
+            ))}
           </div>
 
           <DelayReportCard />
-
-          {/* Charts row */}
-          <div className="grid gap-6 md:grid-cols-2">
-            <MonthlyTrendChart data={dashboardData.monthlyTrend} />
-
-            <Card>
-              <CardHeader>
-                <CardTitle>Payment Mode Breakdown</CardTitle>
-                <CardDescription>Distribution across payment channels</CardDescription>
-              </CardHeader>
-              <CardContent>
-                {dashboardData.paymentModeData.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No orders yet.</p>
-                ) : (
-                  <ResponsiveContainer width="100%" height={300}>
-                    <PieChart>
-                      <Pie
-                        data={dashboardData.paymentModeData}
-                        cx="50%"
-                        cy="50%"
-                        labelLine={false}
-                        label={({ name, percent }: any) => `${name} ${(percent * 100).toFixed(0)}%`}
-                        outerRadius={90}
-                        dataKey="value"
-                      >
-                        {dashboardData.paymentModeData.map((_, index) => (
-                          <Cell key={index} fill={PIE_COLORS[index % PIE_COLORS.length]} aria-label={`${dashboardData.paymentModeData[index].name}: ${dashboardData.paymentModeData[index].value}`} />
-                        ))}
-                      </Pie>
-                      <Tooltip contentStyle={{ backgroundColor: "hsl(var(--card))", borderColor: "hsl(var(--border))", color: "hsl(var(--foreground))", borderRadius: "0.5rem" }} />
-                    </PieChart>
-                  </ResponsiveContainer>
-                )}
-              </CardContent>
-            </Card>
-          </div>
-
-          {/* Top Customers + Recent Orders */}
-          <div className="grid gap-6 md:grid-cols-2">
-            <Card>
-              <CardHeader>
-                <CardTitle>Top Customers</CardTitle>
-                <CardDescription>By total order value</CardDescription>
-              </CardHeader>
-              <CardContent>
-                {dashboardData.topCustomers.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No orders yet.</p>
-                ) : (
-                  <ResponsiveContainer width="100%" height={280}>
-                    <BarChart data={dashboardData.topCustomers} layout="vertical" margin={{ left: 24 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-                      <XAxis type="number" stroke="hsl(var(--muted-foreground))" fontSize={12} />
-                      <YAxis type="category" dataKey="name" width={140} tick={{ fontSize: 12 }} stroke="hsl(var(--muted-foreground))" />
-                      <Tooltip
-                        contentStyle={{ backgroundColor: "hsl(var(--card))", borderColor: "hsl(var(--border))", color: "hsl(var(--foreground))", borderRadius: "0.5rem" }}
-                        formatter={(value: number) => formatCurrency(value)}
-                      />
-                      <Bar dataKey="value" fill="#2274B8" radius={[0, 4, 4, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                )}
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle>Recent Orders</CardTitle>
-                <CardDescription>Latest 10 orders converted</CardDescription>
-              </CardHeader>
-              <CardContent className="p-0">
-                <div className="overflow-x-auto">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Order No.</TableHead>
-                        <TableHead>Company</TableHead>
-                        <TableHead>Payment Mode</TableHead>
-                        <TableHead className="text-right">Amount</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {dashboardData.recentOrders.map((order) => (
-                        <TableRow key={order.orderNo}>
-                          <TableCell className="font-medium text-foreground">{order.orderNo}</TableCell>
-                          <TableCell className="max-w-[160px] truncate text-foreground">{order.companyName}</TableCell>
-                          <TableCell>
-                            <Badge variant="outline" className="text-xs">{order.paymentMode || "N/A"}</Badge>
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums font-medium text-foreground">{formatCurrency(order.amount)}</TableCell>
-                        </TableRow>
-                      ))}
-                      {dashboardData.recentOrders.length === 0 && (
-                        <TableRow>
-                          <TableCell colSpan={4} className="text-center text-muted-foreground py-8">
-                            No orders yet.
-                          </TableCell>
-                        </TableRow>
-                      )}
-                    </TableBody>
-                  </Table>
-                </div>
-              </CardContent>
-            </Card>
-          </div>
         </div>
       </div>
     </MainLayout>

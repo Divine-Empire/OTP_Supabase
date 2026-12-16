@@ -28,13 +28,6 @@ import {
   Building2,
 } from "lucide-react";
 
-// Module-scoped (not component state) so it survives Sidebar's own
-// unmount/remount on every page navigation (MainLayout is wrapped inside
-// each page.tsx, not a persistent layout.tsx segment, so Sidebar actually
-// remounts on every route change). Without this, every single navigation
-// re-ran pending-counts' own 14-query Supabase fan-out. A client just
-// reuses whatever's in cache for PENDING_COUNTS_TTL_MS, falling back to a
-// stale-while-revalidate fetch after that instead of a blocking one.
 let pendingCountsCache: Record<string, number> | null = null
 let pendingCountsCacheAt = 0
 let pendingCountsCacheKey = ""
@@ -221,7 +214,7 @@ export function Sidebar({ mobileOpen, onMobileOpenChange }: SidebarProps = {}) {
           <img src="/divine-logo.svg" alt="Divine" className="h-8 w-auto shrink-0" />
           <div className="leading-tight">
             <p className="text-l font-semibold text-foreground">Order to Payment</p>
-            <p className="text-sm text-muted-foreground">Divine</p>
+            <p className="text-xs text-muted-foreground">Divine Empire Pvt. Ltd.</p>
           </div>
         </Link>
       </div>

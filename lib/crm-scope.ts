@@ -9,7 +9,7 @@ const normalize = (s: string | null | undefined) => (s || "").trim().toUpperCase
 let cache: { at: number; names: string[] } | null = null
 const TTL_MS = 60_000
 
-async function crmNames(): Promise<string[]> {
+export async function crmNames(): Promise<string[]> {
   if (cache && Date.now() - cache.at < TTL_MS) return cache.names
   const { data, error } = await getSupabaseAdmin().from("lto_dropdown").select("value").eq("category", "crm_name")
   if (error) throw error

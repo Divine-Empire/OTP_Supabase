@@ -13,7 +13,7 @@ function initials(name?: string) {
 
 const PAGE_METADATA: Record<string, { title: string; description: string }> = {
   "/dashboard": {
-    title: "Order to Payment Dashboard",
+    title: "Dashboard",
     description: "Live operational overview and fulfillment status across all stages",
   },
   "/order-acceptable": {
