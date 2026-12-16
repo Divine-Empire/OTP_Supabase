@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { RefreshCw, Eye, X, SlidersHorizontal } from "lucide-react"
+import { RefreshCw, Eye, X, SlidersHorizontal, Camera, Upload } from "lucide-react"
 import { useStageList } from "@/hooks/use-stage-list"
 import { useAuth } from "@/components/auth-provider"
 import { mapPackagingTransportPendingRowToUI, mapPackagingTransportHistoryRowToUI } from "@/lib/otp-utils"
@@ -76,7 +76,7 @@ function PhotoField({
 }) {
   return (
     <div className="space-y-2">
-      <Label htmlFor={id}>{label}</Label>
+      <Label>{label}</Label>
       {(existingUrls.length > 0 || files.length > 0) && (
         <div className="flex flex-wrap gap-2 pb-1 pt-1.5">
           {existingUrls.map((url, idx) => (
@@ -87,16 +87,30 @@ function PhotoField({
           ))}
         </div>
       )}
-      <Input
-        id={id}
-        type="file"
-        accept="image/*"
-        multiple
-        onChange={(e) => {
-          onAddFiles(Array.from(e.target.files || []))
-          e.target.value = ""
-        }}
-      />
+      {/* capture="environment" opens the rear camera on phones; desktops fall back to the normal file picker. */}
+      {[{ key: "cam", cap: true }, { key: "up", cap: false }].map(({ key, cap }) => (
+        <input
+          key={key}
+          id={`${id}-${key}`}
+          type="file"
+          accept="image/*"
+          multiple={!cap}
+          capture={cap ? "environment" : undefined}
+          className="hidden"
+          onChange={(e) => {
+            onAddFiles(Array.from(e.target.files || []))
+            e.target.value = ""
+          }}
+        />
+      ))}
+      <div className="grid grid-cols-2 gap-2">
+        <Button type="button" variant="outline" size="sm" className="h-9 gap-1.5" onClick={() => document.getElementById(`${id}-cam`)?.click()}>
+          <Camera className="h-4 w-4" /> Camera
+        </Button>
+        <Button type="button" variant="outline" size="sm" className="h-9 gap-1.5" onClick={() => document.getElementById(`${id}-up`)?.click()}>
+          <Upload className="h-4 w-4" /> Upload
+        </Button>
+      </div>
       {files.length > 0 && <p className="text-xs text-muted-foreground">{files.length} new file(s) selected (not saved yet)</p>}
     </div>
   )
@@ -162,11 +176,33 @@ const DEFAULT_HIDDEN_COLUMNS = new Set([
   "createdBy",
 ])
 
+// Images are downscaled (long side 1600px) and re-encoded as JPEG q0.7 before upload; PDFs / failures / no-gain keep the original.
+// shortcut: transparent PNGs become white-backed JPEG, fine for photos and scans, upgrade if logos are ever uploaded here.
+async function compressImage(file: File): Promise<File> {
+  if (!file.type.startsWith("image/") || file.type === "image/gif") return file
+  try {
+    const bmp = await createImageBitmap(file, { imageOrientation: "from-image" })
+    const scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height))
+    const canvas = document.createElement("canvas")
+    canvas.width = Math.round(bmp.width * scale)
+    canvas.height = Math.round(bmp.height * scale)
+    const ctx = canvas.getContext("2d")!
+    ctx.fillStyle = "#fff"
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height)
+    bmp.close()
+    const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/jpeg", 0.7))
+    return blob && blob.size < file.size ? new File([blob], file.name.replace(/\.\w+$/, "") + ".jpg", { type: "image/jpeg" }) : file
+  } catch {
+    return file
+  }
+}
+
 async function uploadFiles(files: File[], folder: string): Promise<string[]> {
   const urls: string[] = []
   for (const file of files) {
     const formData = new FormData()
-    formData.append("file", file)
+    formData.append("file", await compressImage(file))
     formData.append("folder", folder)
     const uploadRes = await fetch("/api/otp-supabase/attachments", { method: "POST", body: formData })
     const uploadJson = await uploadRes.json()
@@ -848,7 +884,7 @@ export default function PackagingTransportPage() {
                     <SelectValue placeholder="Select transport mode" />
                   </SelectTrigger>
                   <SelectContent>
-                    {transportModeOptions.map((opt) => (
+                    {[...transportModeOptions].sort((a, b) => a.localeCompare(b)).map((opt) => (
                       <SelectItem key={opt} value={opt}>
                         {opt}
                       </SelectItem>
