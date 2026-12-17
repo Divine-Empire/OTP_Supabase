@@ -992,7 +992,9 @@ export async function PATCH(request: Request) {
         newShortage: dScan < 0 ? oldShortage : oldShortage - (dScan - Math.max(0, newScanned - oldOrdered)),
       })
     }
-    await consumeReleased(supabase, inv.order_id, plan.filter((p) => p.dScan > 0).map((p) => ({ item_name: p.it.item_name, qty: p.dScan })), true)
+    // Not strict: a raise beyond the free pool is a packer's correction of a wrong scan (units were physically there), so it goes through.
+    // shortcut: serials are optional on a raise; once Item Master says which items need an SRN, require a scan / serial here.
+    await consumeReleased(supabase, inv.order_id, plan.filter((p) => p.dScan > 0).map((p) => ({ item_name: p.it.item_name, qty: p.dScan })))
 
     // Pass 2: write.
     const queueItems: any[] = [...(queue.items || [])]
@@ -1085,7 +1087,11 @@ export async function PATCH(request: Request) {
     }
 
     for (const row of dirtyIndents) {
-      const { error } = await supabase.from("otp_indent_creation").update({ items: row.items }).eq("id", row.id)
+      // Nothing left to indent (shortage fully covered) and not created yet: drop it instead of leaving a 0-qty row.
+      const empty = row.items.every((x: any) => !(Number(x.qty) > 0)) && !row.indent_created_at
+      const { error } = empty
+        ? await supabase.from("otp_indent_creation").delete().eq("id", row.id)
+        : await supabase.from("otp_indent_creation").update({ items: row.items }).eq("id", row.id)
       if (error) throw error
     }
     if (releaseRows.length > 0) {
