@@ -299,8 +299,11 @@ export async function POST(request: Request) {
           break
         }
         case "pre_invoice": {
-          const { data: cancelling } = await supabase.from("otp_pre_invoice_queue").select("id").eq("order_id", order.id).eq("status", "pending")
+          const { data: cancelling } = await supabase.from("otp_pre_invoice_queue").select("id, source_id").eq("order_id", order.id).eq("status", "pending")
           await supabase.from("otp_pre_invoice_queue").update({ status: "cancelled" }).eq("order_id", order.id).eq("status", "pending")
+          // Cancelled units are back on the shelf: their serials can be packed again.
+          const sources = (cancelling || []).map((w: any) => w.source_id).filter(Boolean)
+          if (sources.length > 0) await supabase.from("otp_item_serials").delete().in("check_inventory_id", sources)
           // The cancelled waves' reserved stock goes back to free in IMS.
           await releaseWaveReservations((cancelling || []).map((w: any) => w.id))
           break

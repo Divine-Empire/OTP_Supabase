@@ -392,6 +392,7 @@ export function mapCheckInventoryRowToUI(row: any): any {
           item_code: it.item_code,
           quantity: it.shortage_qty,
           shortageLedgerId: it.shortageLedgerId,
+          srn_required: !!it.srn_required,
           releasedStockAvailable: it.releasedStockAvailable || [],
         }))
       : order.items || []

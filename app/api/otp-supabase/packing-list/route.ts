@@ -57,6 +57,55 @@ async function enrichOrderItemsWithCode(supabase: ReturnType<typeof getSupabaseA
 
 const nameKey = (name?: string | null) => (name || "").trim().toLowerCase()
 
+// Items whose common (lto_item_commons.srn_required) must be packed with one serial per unit.
+// Matched on name + code, else name, else code (a code can be shared by look-alike items).
+type ItemRef = { item_name?: string | null; item_code?: string | null }
+async function srnLookup(supabase: Supa, items: ItemRef[]): Promise<(it: ItemRef) => boolean> {
+  const uniq = (xs: (string | null | undefined)[]) => Array.from(new Set(xs.filter(Boolean) as string[]))
+  const chunks = (xs: string[]) => Array.from({ length: Math.ceil(xs.length / 80) }, (_, i) => xs.slice(i * 80, i * 80 + 80))
+  const sel = "item_name, item_code, common:lto_item_commons(srn_required)"
+  const results = await Promise.all([
+    ...chunks(uniq(items.map((i) => i.item_name))).map((c) => supabase.from("lto_items").select(sel).in("item_name", c)),
+    ...chunks(uniq(items.map((i) => i.item_code))).map((c) => supabase.from("lto_items").select(sel).in("item_code", c)),
+  ])
+  const byBoth = new Map<string, boolean>(), byName = new Map<string, boolean>(), byCode = new Map<string, boolean>()
+  const put = (m: Map<string, boolean>, k: string, v: boolean) => m.set(k, (m.get(k) || false) || v)
+  for (const r of results) {
+    if (r.error) throw r.error
+    for (const row of (r.data || []) as any[]) {
+      const flag = !!(Array.isArray(row.common) ? row.common[0] : row.common)?.srn_required
+      const code = (row.item_code || "").trim().toUpperCase()
+      put(byBoth, `${nameKey(row.item_name)}|${code}`, flag)
+      put(byName, nameKey(row.item_name), flag)
+      if (code) put(byCode, code, flag)
+    }
+  }
+  return (it) => {
+    const code = (it.item_code || "").trim().toUpperCase()
+    return byBoth.get(`${nameKey(it.item_name)}|${code}`) ?? byName.get(nameKey(it.item_name)) ?? (code ? byCode.get(code) : undefined) ?? false
+  }
+}
+
+// Serial registry (otp_item_serials, Database/108): one (item, serial) pair can be packed only once across all orders.
+const serialItemKey = (it: ItemRef) => (it.item_code || "").trim().toUpperCase() || (it.item_name || "").trim().toUpperCase()
+const cleanSerials = (xs?: string[]) => (xs || []).map((s) => String(s).trim()).filter(Boolean)
+const hasDupes = (xs: string[]) => new Set(xs.map((s) => s.toUpperCase())).size !== xs.length
+
+// Serials of tracked items that another pack already holds -> readable messages (one indexed lookup).
+async function serialConflicts(supabase: Supa, claims: { item_key: string; serial_key: string; serial_no: string }[]): Promise<string[]> {
+  if (claims.length === 0) return []
+  const { data, error } = await supabase
+    .from("otp_item_serials")
+    .select("item_key, serial_key, serial_no, order:otp_orders(order_no)")
+    .in("item_key", Array.from(new Set(claims.map((c) => c.item_key))))
+    .in("serial_key", claims.map((c) => c.serial_key))
+  if (error) throw error
+  const want = new Set(claims.map((c) => `${c.item_key}|${c.serial_key}`))
+  return (data || [])
+    .filter((r: any) => want.has(`${r.item_key}|${r.serial_key}`))
+    .map((r: any) => `Serial ${r.serial_no} is already packed on order ${(Array.isArray(r.order) ? r.order[0] : r.order)?.order_no || "another order"}`)
+}
+
 // Cross-order "Released Stock" (see Database/55_otp_released_stock.sql) — qty
 // freed up when a DIFFERENT order's Pre-Invoice step reduced its queued qty
 // below what it originally had (e.g. "ship less now, give the rest to
@@ -474,6 +523,9 @@ export async function GET(request: Request) {
         enrichOrderItemsWithCode(supabase, inventoryRows || []),
       ]))
       if (acceptanceRes.error) throw acceptanceRes.error
+      // The edit form asks for serials on units added to an SRN item.
+      const historySrn = await srnLookup(supabase, (inventoryRows || []).flatMap((r: any) => r.items || []))
+      for (const r of inventoryRows || []) for (const it of r.items || []) it.srn_required = historySrn(it)
       const acceptanceMap = new Map((acceptanceRes.data || []).map((a: any) => [a.order_id, a]))
       for (const oid of uniqueOrderIds as string[]) {
         const diffs = diffsFor(accounted.get(oid), orderById.get(oid)?.items || [])
@@ -653,6 +705,10 @@ export async function GET(request: Request) {
       }
     }
 
+    // Which items need a serial per unit (Process form shows the serial boxes and blocks submit without them).
+    const needsSrn = await srnLookup(supabase, shaped.flatMap((r: any) => [...(r.order?.items || []), ...(r.shortageItems || [])]))
+    for (const r of shaped) for (const it of [...(r.order?.items || []), ...(r.shortageItems || [])]) it.srn_required = needsSrn(it)
+
     // Items renamed in lto_items (Tally names): old and new name are the same item. The page uses
     // this to match a scanned QR / order item whichever name either side carries.
     const nameAliases: Record<string, string> = {}
@@ -723,6 +779,22 @@ export async function POST(request: Request) {
       }
     })
 
+    // SRN items: exactly one distinct serial per packed unit, and none already packed on another order.
+    const needsSrn = await srnLookup(supabase, normalized)
+    const problems: string[] = []
+    const claims: { item_key: string; serial_key: string; serial_no: string }[] = []
+    for (const it of normalized) {
+      it.serials = cleanSerials(it.serials)
+      if (hasDupes(it.serials)) problems.push(`${it.item_name}: the same serial is entered twice`)
+      if (!needsSrn(it)) continue // other items keep their serials for traceability only (a bulk label may repeat)
+      if (it.scanned_qty > 0 && it.serials.length !== it.scanned_qty) {
+        problems.push(`${it.item_name}: ${it.scanned_qty} serial(s) required, ${it.serials.length} given`)
+      }
+      for (const sn of it.serials) claims.push({ item_key: serialItemKey(it), serial_key: sn.toUpperCase(), serial_no: sn })
+    }
+    problems.push(...(await serialConflicts(supabase, claims)))
+    if (problems.length > 0) return NextResponse.json({ success: false, error: problems.join("; ") }, { status: 400 })
+
     const totalShortage = normalized.reduce((sum, it) => sum + it.shortage_qty, 0)
     const totalScanned = normalized.reduce((sum, it) => sum + it.scanned_qty, 0)
     const availabilityStatus = totalShortage === 0 ? "Available" : totalScanned === 0 ? "Not Available" : "Partial"
@@ -778,6 +850,18 @@ export async function POST(request: Request) {
       .select()
       .single()
     if (inventoryError) throw inventoryError
+
+    if (claims.length > 0) {
+      const { error: claimError } = await supabase
+        .from("otp_item_serials")
+        .insert(claims.map((c) => ({ ...c, order_id: orderId, check_inventory_id: inventoryRow.id })))
+      if (claimError) {
+        // shortcut: a parallel submit claimed the same serial after the pre-check above; undo this row only (released-stock use above is not rolled back).
+        await supabase.from("otp_check_inventory").delete().eq("id", inventoryRow.id)
+        if (claimError.code === "23505") return NextResponse.json({ success: false, error: "A serial was just packed on another order — recheck the serials" }, { status: 409 })
+        throw claimError
+      }
+    }
 
     // 2. Shortage handling — split by whether each ITEM carries a
     // shortageLedgerId, not by whether this order has an otp_indent_creation
@@ -916,10 +1000,11 @@ export async function PUT(request: Request) {
 export async function PATCH(request: Request) {
   try {
     const { actorName } = await requestAccess(request)
-    const { inventoryId, items, removedSerials } = (await request.json()) as {
+    const { inventoryId, items, removedSerials, addedSerials } = (await request.json()) as {
       inventoryId: string
       items: { item_name: string; scanned_qty: number }[]
       removedSerials?: Record<string, string[]> // item_name -> serials taken out of a cut item
+      addedSerials?: Record<string, string[]> // item_name -> serials of the units a raise adds (required for SRN items)
     }
     if (!inventoryId || !Array.isArray(items)) {
       return NextResponse.json({ success: false, error: "Missing inventoryId or items" }, { status: 400 })
@@ -958,6 +1043,7 @@ export async function PATCH(request: Request) {
     const ownFree = new Map<string, number>()
     for (const f of freed || []) ownFree.set(nameKey(f.item_name), (ownFree.get(nameKey(f.item_name)) || 0) + Number(f.qty_remaining))
 
+    const needsSrn = await srnLookup(supabase, (inv.items || []) as any[])
     // Pass 1 (no writes): validate and plan every item.
     const plan = []
     for (const it of (inv.items || []) as any[]) {
@@ -986,14 +1072,23 @@ export async function PATCH(request: Request) {
         picked.forEach((sn) => removed.add(sn))
         serials = serials.filter((sn) => !removed.has(sn))
       }
+      const added = dScan > 0 ? cleanSerials(addedSerials?.[it.item_name]) : []
+      if (dScan > 0 && (added.length > dScan || (needsSrn(it) && added.length !== dScan) || hasDupes([...serials, ...added]))) {
+        return NextResponse.json({ success: false, error: `${it.item_name}: enter ${dScan} distinct new serial(s) for the units being added` }, { status: 400 })
+      }
+      serials = [...serials, ...added]
       plan.push({
-        it, key, dScan, removed, serials, oldScanned, oldOrdered, oldShortage, newScanned,
+        it, key, dScan, removed, added, serials, oldScanned, oldOrdered, oldShortage, newScanned,
         newOrdered: dScan < 0 ? oldOrdered + dScan : Math.max(oldOrdered, newScanned),
         newShortage: dScan < 0 ? oldShortage : oldShortage - (dScan - Math.max(0, newScanned - oldOrdered)),
       })
     }
+    const claims = plan.filter((p) => p.added.length > 0 && needsSrn(p.it)).flatMap((p) =>
+      p.added.map((sn) => ({ item_key: serialItemKey(p.it), serial_key: sn.toUpperCase(), serial_no: sn }))
+    )
+    const taken = await serialConflicts(supabase, claims)
+    if (taken.length > 0) return NextResponse.json({ success: false, error: taken.join("; ") }, { status: 400 })
     // Not strict: a raise beyond the free pool is a packer's correction of a wrong scan (units were physically there), so it goes through.
-    // shortcut: serials are optional on a raise; once Item Master says which items need an SRN, require a scan / serial here.
     await consumeReleased(supabase, inv.order_id, plan.filter((p) => p.dScan > 0).map((p) => ({ item_name: p.it.item_name, qty: p.dScan })))
 
     // Pass 2: write.
@@ -1023,9 +1118,9 @@ export async function PATCH(request: Request) {
       const qty = (idx >= 0 ? Number(queueItems[idx].qty) || 0 : 0) + dScan
       if (idx >= 0) {
         if (qty <= 0) queueItems.splice(idx, 1)
-        else queueItems[idx] = { ...queueItems[idx], qty, serials: (queueItems[idx].serials || []).filter((sn: string) => !removed.has(sn)).slice(0, qty) }
+        else queueItems[idx] = { ...queueItems[idx], qty, serials: [...(queueItems[idx].serials || []).filter((sn: string) => !removed.has(sn)), ...p.added].slice(0, qty) }
       } else if (dScan > 0) {
-        queueItems.push({ item_code: it.item_code, item_name: it.item_name, qty: dScan, serials: [] })
+        queueItems.push({ item_code: it.item_code, item_name: it.item_name, qty: dScan, serials: p.added })
       }
 
       if (dScan < 0) {
@@ -1084,6 +1179,16 @@ export async function PATCH(request: Request) {
             : await supabase.from("otp_check_inventory_shortage").delete().eq("id", freshLedger.id)
         if (error) throw error
       }
+    }
+
+    // Serial registry follows the edit: cut units free their serials, added units claim theirs.
+    for (const p of plan.filter((x) => x.removed.size > 0)) {
+      const { error } = await supabase.from("otp_item_serials").delete().eq("item_key", serialItemKey(p.it)).in("serial_key", Array.from(p.removed).map((s) => s.toUpperCase()))
+      if (error) throw error
+    }
+    if (claims.length > 0) {
+      const { error } = await supabase.from("otp_item_serials").insert(claims.map((c) => ({ ...c, order_id: inv.order_id, check_inventory_id: inventoryId })))
+      if (error) throw error
     }
 
     for (const row of dirtyIndents) {

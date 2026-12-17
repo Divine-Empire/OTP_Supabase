@@ -90,6 +90,23 @@ interface CompareItem {
   // Transfer from another godown instead of an Indent. Stays in Packing List
   // pending until the transferred stock lands. 0 = whole shortage -> Indent.
   transferQty: number
+  srnRequired: boolean // lto_item_commons.srn_required: one distinct serial per packed unit, mandatory
+  wantSerials?: boolean // other items: the packer ticked "Add serials" (optional)
+}
+
+const SRN_PLACEHOLDER = "SN-V123/BFAAAG/123"
+// Serial out of a scanned label (full item QR, or a bare serial); null = label of another item.
+const scannedSerial = (raw: string, itemName: string) => {
+  const q = parseItemQr(raw)
+  return q ? (itemMatchKey(q.itemName) === itemMatchKey(itemName) ? q.serialNo : null) : raw.trim()
+}
+const trimmedSerials = (it: CompareItem) => it.serials.slice(0, it.scannedQty).map((s) => (s || "").trim())
+// What blocks Submit for this item (empty string = fine): SRN items need every unit's serial, all distinct.
+function serialProblem(it: CompareItem): string {
+  const given = trimmedSerials(it).filter(Boolean)
+  if (new Set(given.map((s) => s.toUpperCase())).size !== given.length) return "the same serial is entered twice"
+  if (it.srnRequired && it.scannedQty > 0 && given.length !== it.scannedQty) return `${it.scannedQty - given.length} serial(s) missing`
+  return ""
 }
 
 // What IMS says about one order item at the order's own location.
@@ -415,6 +432,7 @@ export default function CheckInventoryPage() {
   const [editScanned, setEditScanned] = useState<Record<string, string>>({})
   const [removedSerials, setRemovedSerials] = useState<Record<string, string[]>>({}) // item_name -> serials of the units being cut
   const [serialInput, setSerialInput] = useState<Record<string, string>>({})
+  const [addedSerials, setAddedSerials] = useState<Record<string, string[]>>({}) // item_name -> serials of the units a raise adds
 
   // Notifications (bell)
   const [notifications, setNotifications] = useState<any[]>([])
@@ -759,6 +777,7 @@ export default function CheckInventoryPage() {
   const handleOpenHistoryEdit = (order: any) => {
     setEditWave(order)
     setRemovedSerials({})
+    setAddedSerials({})
     setSerialInput({})
     setEditScanned(
       Object.fromEntries(
@@ -784,8 +803,18 @@ export default function CheckInventoryPage() {
     }
   }
 
+  // SRN items: every unit a raise adds needs its own distinct serial.
+  const addedProblem = (it: any) => {
+    const add = (Number(editScanned[it.item_name]) || 0) - (Number(it.scanned_qty) || 0)
+    if (add <= 0) return ""
+    const given = (addedSerials[it.item_name] || []).slice(0, add).map((s) => (s || "").trim()).filter(Boolean)
+    if (new Set(given.map((s) => s.toUpperCase())).size !== given.length) return "the same serial is entered twice"
+    return it.srn_required && given.length !== add ? `${add - given.length} serial(s) missing` : ""
+  }
+  const editBlocked = (editWave?.inventoryItems || []).some((it: any) => addedProblem(it))
+
   const handleSaveHistoryEdit = async () => {
-    if (!editWave) return
+    if (!editWave || editBlocked) return
     setIsSubmitting(true)
     try {
       const res = await fetch("/api/otp-supabase/packing-list", {
@@ -796,6 +825,7 @@ export default function CheckInventoryPage() {
           editedBy: currentUser?.fullName || currentUser?.username || "Unknown",
           items: Object.entries(editScanned).map(([item_name, qty]) => ({ item_name, scanned_qty: Number(qty) })),
           removedSerials,
+          addedSerials,
         }),
       })
       const json = await res.json()
@@ -1263,6 +1293,7 @@ export default function CheckInventoryPage() {
         shortageLedgerId: it.shortageLedgerId,
         releasedStockAvailable: it.releasedStockAvailable || [],
         transferQty: 0,
+        srnRequired: !!it.srn_required,
       }
     })
 
@@ -1291,6 +1322,17 @@ export default function CheckInventoryPage() {
       return updated
     })
   }
+
+  const setSerialAt = (index: number, pos: number, value: string) =>
+    setCompareItems((prev) =>
+      prev.map((it, i) => {
+        if (i !== index) return it
+        const serials = Array.from({ length: Math.max(it.serials.length, pos + 1) }, (_, k) => it.serials[k] || "")
+        serials[pos] = value
+        return { ...it, serials }
+      })
+    )
+  const serialIssues = compareItems.filter((it) => serialProblem(it))
 
   // How much of an item's shortage could be covered by a Stock Transfer: only
   // a fresh shortage (a repeat scan's shortage already stays in Packing List),
@@ -1346,6 +1388,10 @@ export default function CheckInventoryPage() {
 
   const handleSubmit = async () => {
     if (!selectedOrder || compareItems.length === 0) return
+    if (serialIssues.length > 0) {
+      toast({ title: "Serial numbers needed", description: serialIssues.map((it) => `${it.itemName}: ${serialProblem(it)}`).join("; "), variant: "destructive" })
+      return
+    }
 
     setIsSubmitting(true)
     setError(null)
@@ -1369,7 +1415,7 @@ export default function CheckInventoryPage() {
             item_name: it.itemName,
             ordered_qty: it.orderedQty,
             scanned_qty: it.scannedQty,
-            serials: it.serials,
+            serials: it.srnRequired || it.wantSerials ? trimmedSerials(it).filter(Boolean) : it.serials,
             shortageLedgerId: it.shortageLedgerId,
             transfer_qty: it.transferQty,
           })),
@@ -2286,6 +2332,17 @@ export default function CheckInventoryPage() {
                             <TableCell>
                               <p className="font-medium">{it.itemName}</p>
                               <p className="text-xs text-muted-foreground">{it.itemCode || "no code"}</p>
+                              {it.srnRequired ? (
+                                <Badge variant="outline" className="mt-1 border-warning/40 bg-warning/10 text-warning-foreground">SRN required</Badge>
+                              ) : (
+                                <label className="mt-1 flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                                  <Checkbox
+                                    checked={!!it.wantSerials}
+                                    onCheckedChange={(c) => setCompareItems((prev) => prev.map((x, i) => (i === index ? { ...x, wantSerials: c === true } : x)))}
+                                  />
+                                  Add serials
+                                </label>
+                              )}
                               {it.releasedStockAvailable && it.releasedStockAvailable.length > 0 && (
                                 <p className="text-xs text-primary mt-1">
                                   {it.releasedStockAvailable.reduce((s, r) => s + r.qty, 0)} unit(s) released from
@@ -2310,6 +2367,27 @@ export default function CheckInventoryPage() {
                               )}
                             </TableCell>
                           </TableRow>
+                          {(it.srnRequired || it.wantSerials) && it.scannedQty > 0 && (
+                            <TableRow className="bg-muted/30">
+                              <TableCell colSpan={4} className="space-y-2 py-2">
+                                <p className="text-xs text-muted-foreground">
+                                  Serial no. of each unit — type it or scan it in the Scan step.{" "}
+                                  {serialProblem(it) && <span className="font-medium text-destructive">{serialProblem(it)}</span>}
+                                </p>
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                                  {Array.from({ length: it.scannedQty }, (_, pos) => (
+                                    <Input
+                                      key={pos}
+                                      className="h-8 text-xs"
+                                      placeholder={`${pos + 1}. ${SRN_PLACEHOLDER}`}
+                                      value={it.serials[pos] || ""}
+                                      onChange={(e) => setSerialAt(index, pos, e.target.value)}
+                                    />
+                                  ))}
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          )}
                           {it.shortageQty > 0 && !it.shortageLedgerId && (() => {
                             const row = stockInfo?.available ? stockInfo.byName[itemMatchKey(it.itemName)] : undefined
                             const maxTransfer = transferableQty(it)
@@ -2412,7 +2490,7 @@ export default function CheckInventoryPage() {
                     <Button variant="outline" onClick={() => setIsDialogOpen(false)}>
                       Cancel
                     </Button>
-                    <Button onClick={handleSubmit} disabled={isSubmitting}>
+                    <Button onClick={handleSubmit} disabled={isSubmitting || serialIssues.length > 0}>
                       {isSubmitting ? (
                         <>
                           <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
@@ -2488,6 +2566,51 @@ export default function CheckInventoryPage() {
                         </TableCell>
                         <TableCell className="text-right">{Math.max(ordered - scanned, 0)}</TableCell>
                       </TableRow>,
+                      ...(req && scanned > was
+                        ? [
+                            <TableRow key={`${it.item_name}-add`} className="bg-amber-50">
+                              <TableCell colSpan={4} className="whitespace-normal space-y-2">
+                                <p className="text-xs font-medium">
+                                  Serial of each unit being added ({scanned - was}){it.srn_required ? " — required" : " — optional"}{" "}
+                                  {addedProblem(it) && <span className="text-destructive">{addedProblem(it)}</span>}
+                                </p>
+                                <QrScanner
+                                  continuous
+                                  label="Scan serial"
+                                  onError={(m) => toast({ title: "Scan failed", description: m, variant: "destructive" })}
+                                  onScan={(raw) => {
+                                    const sn = scannedSerial(raw, it.item_name)
+                                    if (!sn) return toast({ title: "Wrong item", description: "That label belongs to a different item.", variant: "destructive" })
+                                    setAddedSerials((p) => {
+                                      const list = Array.from({ length: scanned - was }, (_, k) => p[it.item_name]?.[k] || "")
+                                      const slot = list.findIndex((x) => !x.trim())
+                                      if (list.some((x) => x.trim().toLowerCase() === sn.toLowerCase()) || slot < 0) return p
+                                      list[slot] = sn
+                                      return { ...p, [it.item_name]: list }
+                                    })
+                                  }}
+                                />
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                  {Array.from({ length: scanned - was }, (_, pos) => (
+                                    <Input
+                                      key={pos}
+                                      className="h-8 text-xs"
+                                      placeholder={`${pos + 1}. ${SRN_PLACEHOLDER}`}
+                                      value={addedSerials[it.item_name]?.[pos] || ""}
+                                      onChange={(e) =>
+                                        setAddedSerials((p) => {
+                                          const list = Array.from({ length: scanned - was }, (_, k) => p[it.item_name]?.[k] || "")
+                                          list[pos] = e.target.value
+                                          return { ...p, [it.item_name]: list }
+                                        })
+                                      }
+                                    />
+                                  ))}
+                                </div>
+                              </TableCell>
+                            </TableRow>,
+                          ]
+                        : []),
                       ...(req && need > 0
                         ? [
                             <TableRow key={`${it.item_name}-sn`} className="bg-amber-50">
@@ -2495,6 +2618,17 @@ export default function CheckInventoryPage() {
                                 <p className="text-xs font-medium">
                                   Scan or type the serial of each unit being removed ({picked.length}/{need})
                                 </p>
+                                <QrScanner
+                                  continuous
+                                  label="Scan serial"
+                                  onError={(m) => toast({ title: "Scan failed", description: m, variant: "destructive" })}
+                                  onScan={(raw) => {
+                                    const key = (scannedSerial(raw, it.item_name) || "").toLowerCase()
+                                    const sn = serials.find((x) => x.toLowerCase() === key)
+                                    if (!sn) return toast({ title: "Unknown serial", description: "That serial is not in this Packing List.", variant: "destructive" })
+                                    setRemovedSerials((p) => (p[it.item_name] || []).includes(sn) ? p : { ...p, [it.item_name]: [...(p[it.item_name] || []), sn] })
+                                  }}
+                                />
                                 <Input
                                   placeholder="Serial, then Enter"
                                   className="h-8"
@@ -2529,7 +2663,7 @@ export default function CheckInventoryPage() {
               <Button variant="outline" onClick={() => setEditWave(null)}>
                 Cancel
               </Button>
-              <Button onClick={handleSaveHistoryEdit} disabled={isSubmitting || !editWave?.editRequest}>
+              <Button onClick={handleSaveHistoryEdit} disabled={isSubmitting || !editWave?.editRequest || editBlocked}>
                 {isSubmitting ? "Updating..." : "Update"}
               </Button>
             </div>
