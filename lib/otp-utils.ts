@@ -414,7 +414,7 @@ export function mapCheckInventoryRowToUI(row: any): any {
     orderLocation: order.order_location || "",
     // Packing List hold / priority (otp_orders.is_hold, priority, hold_by, hold_at).
     isHold: order.is_hold === true,
-    priority: order.priority === "high" ? "high" : "low",
+    priority: order.priority === "urgent" ? "urgent" : "regular",
     holdBy: order.hold_by || "",
     holdAt: formatDateTime(order.hold_at),
     accessories: (order.items_accessories || []).map((a: any) => `${a.item_name} x${a.quantity}`).join(", "),
@@ -538,6 +538,7 @@ export function mapPreInvoiceRowToUI(row: any): any {
     companyName: order.company_name || "",
     crmName: order.crm_name || "",
     orderLocation: order.order_location || "",
+    priority: order.priority === "urgent" ? "urgent" : "regular",
     accessories: (order.items_accessories || []).map((a: any) => `${a.item_name} x${a.quantity}`).join(", "),
     contactPersonName: order.contact_person || "",
     contactNumber: order.phone_number || "",
@@ -606,6 +607,7 @@ export function mapDeliveryNoteForInvoicePendingRowToUI(row: any): any {
     companyName: order.company_name || "",
     crmName: order.crm_name || "",
     orderLocation: order.order_location || "",
+    priority: order.priority === "urgent" ? "urgent" : "regular",
     accessories: (order.items_accessories || []).map((a: any) => `${a.item_name} x${a.quantity}`).join(", "),
     contactPersonName: order.contact_person || "",
     contactNumber: order.phone_number || "",
@@ -669,6 +671,7 @@ export function mapMakeInvoicePendingRowToUI(row: any): any {
     companyName: order.company_name || "",
     crmName: order.crm_name || "",
     orderLocation: order.order_location || "",
+    priority: order.priority === "urgent" ? "urgent" : "regular",
     accessories: (order.items_accessories || []).map((a: any) => `${a.item_name} x${a.quantity}`).join(", "),
     contactPersonName: order.contact_person || "",
     contactNumber: order.phone_number || "",
@@ -963,6 +966,7 @@ export function mapPackagingTransportPendingRowToUI(row: any): any {
     companyName: order.company_name || "",
     crmName: order.crm_name || "",
     orderLocation: order.order_location || "",
+    priority: order.priority === "urgent" ? "urgent" : "regular",
     accessories: (order.items_accessories || []).map((a: any) => `${a.item_name} x${a.quantity}`).join(", "),
     contactPersonName: order.contact_person || "",
     contactNumber: order.phone_number || "",
@@ -1155,6 +1159,7 @@ export function mapIndentCreationRowToUI(row: any): any {
     companyName: order.company_name || "",
     crmName: order.crm_name || "",
     orderLocation: order.order_location || "",
+    priority: order.priority === "urgent" ? "urgent" : "regular",
     accessories: (order.items_accessories || []).map((a: any) => `${a.item_name} x${a.quantity}`).join(", "),
     contactPersonName: order.contact_person || "",
     contactNumber: order.phone_number || "",
@@ -1192,3 +1197,10 @@ export function mapIndentCreationRowToUI(row: any): any {
 }
 
 
+
+// Orders can be marked Urgent only 9 AM-4 PM IST (server enforces it; the UI just disables the option).
+export const URGENT_WINDOW_MSG = "Orders can be marked Urgent only between 9 AM and 4 PM IST"
+export const urgentAllowedNow = () => {
+  const h = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "numeric", hourCycle: "h23" }).format(new Date()))
+  return h >= 9 && h < 16
+}

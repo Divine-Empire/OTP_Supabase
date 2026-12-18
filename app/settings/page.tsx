@@ -65,6 +65,7 @@ const allSteps = [
   { id: "credit-note", label: "Credit Note" },
   { id: "order-cancel", label: "Order Cancel" },
   { id: "client-master", label: "Client Master" },
+  { id: "warehouse-monitor", label: "Warehouse Monitor" },
   { id: "settings", label: "Settings" },
 ]
 

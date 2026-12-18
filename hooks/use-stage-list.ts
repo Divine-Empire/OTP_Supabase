@@ -237,7 +237,11 @@ export function useStageList<T extends Record<string, any>>({
     [currentUser, crmNameFilter, extraValues, searchTerm]
   )
 
-  const filteredPendingRows = useMemo(() => applyFilters(pendingRows, pendingColumns), [applyFilters, pendingRows, pendingColumns])
+  // Urgent orders first (stable sort keeps the existing order inside each group); rows without a priority field are unaffected.
+  const filteredPendingRows = useMemo(
+    () => [...applyFilters(pendingRows, pendingColumns)].sort((a: any, b: any) => Number(b.priority === "urgent") - Number(a.priority === "urgent")),
+    [applyFilters, pendingRows, pendingColumns]
+  )
   // Server-paged History arrives already filtered and paged; client-side History is filtered here.
   const filteredHistoryRows = useMemo(
     () => (isServer ? historyRows : applyFilters(historyRows, historyColumns)),

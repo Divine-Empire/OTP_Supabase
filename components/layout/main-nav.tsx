@@ -72,6 +72,10 @@ const PAGE_METADATA: Record<string, { title: string; description: string }> = {
     title: "Order Cancel",
     description: "Wave-level cancellation audits and pipeline cleanup",
   },
+  "/warehouse-monitor": {
+    title: "Warehouse Monitor",
+    description: "Live pending waves: Packing List, Make Invoice, Packaging and Dispatch",
+  },
   "/settings": {
     title: "Settings & Access Management",
     description: "Configure user permissions, CRM access, and stage TAT durations",

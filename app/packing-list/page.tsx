@@ -23,7 +23,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { useServerHistory } from "@/hooks/use-server-history"
 import { stageDeepLink } from "@/lib/deep-link"
 import { useAuth } from "@/components/auth-provider"
-import { mapCheckInventoryRowToUI, formatDateTime } from "@/lib/otp-utils"
+import { mapCheckInventoryRowToUI, formatDateTime, urgentAllowedNow, URGENT_WINDOW_MSG } from "@/lib/otp-utils"
 import { filterByAccess, crmNameOptionsFrom } from "@/lib/access"
 import { QrScanner, parseItemQr } from "@/components/qr-scanner"
 import { toast } from "@/components/ui/use-toast"
@@ -511,7 +511,7 @@ export default function CheckInventoryPage() {
 
   // Hold / unhold / priority of an order. The server stamps who did it; the row is updated in place.
   const [holdBusy, setHoldBusy] = useState<Set<string>>(new Set())
-  const updateHoldPriority = async (order: any, action: "hold" | "unhold" | "priority", priority?: "high" | "low") => {
+  const updateHoldPriority = async (order: any, action: "hold" | "unhold" | "priority", priority?: "urgent" | "regular") => {
     if (holdBusy.has(order.orderId)) return
     setHoldBusy((p) => new Set(p).add(order.orderId))
     try {
@@ -529,7 +529,7 @@ export default function CheckInventoryPage() {
         )
       )
       toast({
-        title: action === "hold" ? "Order on hold" : action === "unhold" ? "Order unheld" : `Priority set to ${priority === "high" ? "High" : "Low"}`,
+        title: action === "hold" ? "Order on hold" : action === "unhold" ? "Order unheld" : `Priority set to ${priority === "urgent" ? "Urgent" : "Regular"}`,
         description: `Order ${order.orderNo}`,
       })
     } catch (err: any) {
@@ -631,8 +631,8 @@ export default function CheckInventoryPage() {
   const pendingOrders = useMemo(() => {
     const tab = PENDING_TABS.find((t) => t.id === currentTab)
     const rows = currentTab === "hold" ? filteredOrders.filter((o) => o.isHold) : filteredOrders.filter((o) => !o.isHold && (!tab || o.scanType === tab.scanType))
-    // High priority first; the sort is stable, so the existing order is kept inside each group.
-    return [...rows].sort((a, b) => Number(b.priority === "high") - Number(a.priority === "high"))
+    // Urgent first; the sort is stable, so the existing order is kept inside each group.
+    return [...rows].sort((a, b) => Number(b.priority === "urgent") - Number(a.priority === "urgent"))
   }, [filteredOrders, currentTab])
 
   const crmNameOptions = useMemo(
@@ -1468,21 +1468,21 @@ export default function CheckInventoryPage() {
       case "actions2":
         return (
           <div className="flex flex-nowrap items-center gap-1.5 whitespace-nowrap">
-            <Select value={order.priority} onValueChange={(v) => updateHoldPriority(order, "priority", v as "high" | "low")} disabled={order.isHold || holdBusy.has(order.orderId)}>
-              <SelectTrigger className="h-8 w-[84px] text-xs" aria-label="Priority">
+            <Select value={order.priority} onValueChange={(v) => updateHoldPriority(order, "priority", v as "urgent" | "regular")} disabled={order.isHold || holdBusy.has(order.orderId)}>
+              <SelectTrigger className="h-8 w-[96px] text-xs" aria-label="Priority">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="high">High</SelectItem>
-                <SelectItem value="low">Low</SelectItem>
+                <SelectItem value="urgent" disabled={!urgentAllowedNow()} title={urgentAllowedNow() ? undefined : URGENT_WINDOW_MSG}>Urgent</SelectItem>
+                <SelectItem value="regular">Regular</SelectItem>
               </SelectContent>
             </Select>
-            <span title={!order.isHold && order.priority === "high" ? "Set priority to Low before holding" : undefined}>
+            <span title={!order.isHold && order.priority === "urgent" ? "Set priority to Regular before holding" : undefined}>
               <Button
                 size="sm"
                 variant="outline"
                 className="h-8 text-xs"
-                disabled={(!order.isHold && order.priority === "high") || holdBusy.has(order.orderId)}
+                disabled={(!order.isHold && order.priority === "urgent") || holdBusy.has(order.orderId)}
                 onClick={() => updateHoldPriority(order, order.isHold ? "unhold" : "hold")}
               >
                 {holdBusy.has(order.orderId) && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
@@ -1801,7 +1801,7 @@ export default function CheckInventoryPage() {
             renderRow={(order, index) => (
               <TableRow
                 key={order.inventoryId || `${order.orderId}-${order.scanType ?? ""}-${index}`}
-                className={`transition-colors ${isPendingTab(currentTab) && order.priority === "high" ? "bg-destructive/10 hover:bg-destructive/15" : "hover:bg-secondary/50"}`}
+                className={`transition-colors ${isPendingTab(currentTab) && order.priority === "urgent" ? "bg-destructive/10 hover:bg-destructive/15" : "hover:bg-secondary/50"}`}
               >
                 {activeColumns.map((column) => (
                   <TableCell key={column.key} className="px-3.5 py-2 text-xs text-foreground align-middle">

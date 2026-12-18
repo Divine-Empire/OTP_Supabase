@@ -186,7 +186,7 @@ export default function IndentCreationPage() {
         return searchableFields.some((field) => field.includes(searchTerm.toLowerCase()))
       })
     }
-    return filtered
+    return [...filtered].sort((a, b) => Number(b.priority === "urgent") - Number(a.priority === "urgent")) // Urgent first, stable
   }, [pendingOrders, searchTerm, crmNameFilter, currentUser])
 
   const crmNameOptions = useMemo(
@@ -756,7 +756,7 @@ export default function IndentCreationPage() {
             renderRow={(order) => (
               <TableRow
                 key={order.id || order.indentId || order.orderNo}
-                className="hover:bg-secondary/50 transition-colors"
+                className={`transition-colors ${order.priority === "urgent" ? "bg-destructive/10 hover:bg-destructive/15" : "hover:bg-secondary/50"}`}
               >
                 {activeColumns.map((column) => (
                   <TableCell key={column.key} className="px-3.5 py-2 text-xs text-foreground align-middle">

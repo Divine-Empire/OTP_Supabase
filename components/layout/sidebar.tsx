@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/components/auth-provider";
@@ -26,6 +26,9 @@ import {
   UserCheck,
   Banknote,
   Building2,
+  MonitorPlay,
+  ChevronsLeft,
+  ChevronsRight,
 } from "lucide-react";
 
 let pendingCountsCache: Record<string, number> | null = null
@@ -113,6 +116,12 @@ const menuItems = [
     icon: UserCheck,
     step: "delivery-report",
   },
+  {
+    href: "/warehouse-monitor",
+    label: "Warehouse Monitor",
+    icon: MonitorPlay,
+    step: "warehouse-monitor",
+  },
     {
       href: "/delivery-note",
       label: "Delivery Note",
@@ -143,9 +152,12 @@ const menuItems = [
 interface SidebarProps {
   mobileOpen?: boolean;
   onMobileOpenChange?: (open: boolean) => void;
+  // Desktop icon-rail mode, owned by MainLayout (it pads the page by the rail width).
+  collapsed?: boolean;
+  onToggleCollapsed?: () => void;
 }
 
-export function Sidebar({ mobileOpen, onMobileOpenChange }: SidebarProps = {}) {
+export function Sidebar({ mobileOpen, onMobileOpenChange, collapsed = false, onToggleCollapsed }: SidebarProps = {}) {
   const pathname = usePathname();
   const { user, logout } = useAuth();
   const [internalOpen, setInternalOpen] = useState(false);
@@ -205,14 +217,29 @@ export function Sidebar({ mobileOpen, onMobileOpenChange }: SidebarProps = {}) {
     );
   });
 
+  // Collapsed rail opens over the page while the pointer / focus is on it (short delay each way so a stray
+  // pass does not flash it); touch devices keep the toggle button.
+  const [peek, setPeek] = useState(false);
+  const peekTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const peekSoon = (value: boolean, delay: number) => {
+    clearTimeout(peekTimer.current);
+    peekTimer.current = setTimeout(() => setPeek(value), delay);
+  };
+  useEffect(() => () => clearTimeout(peekTimer.current), []);
+  const canHover = () => window.matchMedia("(hover: hover) and (min-width: 768px)").matches;
+
   // A plain element (not an inner component): defining a component inside render
   // makes React remount the whole sidebar every render.
-  const sidebarContent = (
+  const renderContent = (desktop: boolean) => {
+    const rail = desktop && collapsed && !peek; // what is drawn: icons only
+    const hide = rail ? "hidden" : "";
+    const center = rail ? "justify-center px-0" : "";
+    return (
     <div className="flex flex-col h-full border-r border-border bg-card">
-      <div className="flex h-14 shrink-0 items-center border-b border-border px-4 bg-card">
+      <div className={`flex h-14 shrink-0 items-center border-b border-border px-4 bg-card ${center}`}>
         <Link href="/dashboard" className="flex items-center gap-3" onClick={() => setOpen(false)}>
           <img src="/divine-logo.svg" alt="Divine" className="h-8 w-auto shrink-0" />
-          <div className="leading-tight">
+          <div className={`leading-tight whitespace-nowrap ${hide}`}>
             <p className="text-l font-semibold text-foreground">Order to Payment</p>
             <p className="text-xs text-muted-foreground">Divine Empire Pvt. Ltd.</p>
           </div>
@@ -231,7 +258,8 @@ export function Sidebar({ mobileOpen, onMobileOpenChange }: SidebarProps = {}) {
                 href={item.href}
                 onClick={() => setOpen(false)}
                 aria-current={isActive ? "page" : undefined}
-                className={`relative flex h-9 items-center justify-between rounded-md px-3 text-sm transition-colors ${
+                title={rail ? item.label : undefined}
+                className={`relative flex h-9 items-center justify-between rounded-md px-3 text-sm transition-colors ${center} ${
                   isActive
                     ? "bg-accent font-medium text-foreground before:absolute before:bottom-1.5 before:left-0 before:top-1.5 before:w-0.5 before:rounded-full before:bg-brand-lime"
                     : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
@@ -239,9 +267,9 @@ export function Sidebar({ mobileOpen, onMobileOpenChange }: SidebarProps = {}) {
               >
                 <span className="flex min-w-0 items-center gap-3">
                   <Icon className={`h-4 w-4 shrink-0 ${isActive ? "text-primary" : ""}`} />
-                  <span className="truncate">{item.label}</span>
+                  <span className={`truncate ${hide}`}>{item.label}</span>
                 </span>
-                {!!pendingCount && (
+                {!!pendingCount && !rail && (
                   <span className="ml-2 shrink-0 rounded bg-primary/10 px-1.5 text-xs font-semibold tabular-nums text-brand-700">
                     {pendingCount}
                   </span>
@@ -253,35 +281,44 @@ export function Sidebar({ mobileOpen, onMobileOpenChange }: SidebarProps = {}) {
       </ScrollArea>
 
       <div className="shrink-0 border-t border-border p-3 bg-card">
-        <div className="flex items-center gap-2.5 px-1 py-1 text-sm mb-1.5">
-          <span
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary"
-            aria-hidden="true"
+        {desktop && onToggleCollapsed && (
+          <button
+            type="button"
+            onClick={() => { clearTimeout(peekTimer.current); setPeek(false); onToggleCollapsed(); }}
+            aria-label={collapsed ? "Keep sidebar open" : "Collapse sidebar"}
+            title={collapsed ? "Keep sidebar open" : "Collapse sidebar"}
+            className={`flex h-9 w-full items-center gap-3 rounded-md px-3 text-sm text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground ${center}`}
           >
-            {(user?.fullName?.[0] || user?.username?.[0] || "U").toUpperCase()}
-          </span>
-          <div className="min-w-0 flex-1 leading-tight">
-            <p className="truncate font-medium text-foreground text-sm">{user?.fullName || user?.username}</p>
-            <p className="text-xs text-muted-foreground capitalize">{user?.role}</p>
-          </div>
-        </div>
+            {collapsed ? <ChevronsRight className="h-4 w-4 shrink-0" /> : <ChevronsLeft className="h-4 w-4 shrink-0" />}
+            <span className={hide}>{collapsed ? "Keep open" : "Collapse"}</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={logout}
-          className="flex h-9 w-full items-center gap-3 rounded-md px-3 text-sm text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+          title={rail ? "Log out" : undefined}
+          className={`flex h-9 w-full items-center gap-3 rounded-md px-3 text-sm text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive ${center}`}
         >
           <LogOut className="h-4 w-4 shrink-0" />
-          <span>Log out</span>
+          <span className={hide}>Log out</span>
         </button>
       </div>
     </div>
-  );
+    );
+  };
 
   return (
     <>
       {/* Desktop Sidebar */}
-      <aside aria-label="Sidebar" className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0">
-        {sidebarContent}
+      <aside
+        aria-label="Sidebar"
+        onMouseEnter={() => { if (collapsed && canHover()) peekSoon(true, 120); }}
+        onMouseLeave={() => { if (collapsed) peekSoon(false, 250); }}
+        onFocus={() => { if (collapsed && canHover()) { clearTimeout(peekTimer.current); setPeek(true); } }}
+        onBlur={(e) => { if (collapsed && !e.currentTarget.contains(e.relatedTarget as Node)) peekSoon(false, 0); }}
+        className={`hidden md:flex md:flex-col md:fixed md:inset-y-0 md:z-40 md:overflow-hidden md:transition-[width,box-shadow] md:duration-300 motion-reduce:transition-none ${collapsed ? (peek ? "md:w-64 md:shadow-xl" : "md:w-14") : "md:w-64"}`}
+      >
+        {renderContent(true)}
       </aside>
 
       {/* Mobile Sidebar */}
@@ -298,7 +335,7 @@ export function Sidebar({ mobileOpen, onMobileOpenChange }: SidebarProps = {}) {
             <SheetTitle>Navigation Menu</SheetTitle>
             <SheetDescription>OTP System Navigation Menu</SheetDescription>
           </VisuallyHidden>
-          {sidebarContent}
+          {renderContent(false)}
         </SheetContent>
       </Sheet>
     </>

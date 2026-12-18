@@ -370,7 +370,7 @@ export default function DeliveryNoteForInvoicePage() {
             renderRow={(order) => (
               <TableRow
                 key={order.id || order.queueId || order.orderId || order.orderNo}
-                className="hover:bg-secondary/50 transition-colors"
+                className={`transition-colors ${order.priority === "urgent" ? "bg-destructive/10 hover:bg-destructive/15" : "hover:bg-secondary/50"}`}
               >
                 {activeColumns.map((column) => (
                   <TableCell key={column.key} className="px-3.5 py-2 text-xs text-foreground align-middle">

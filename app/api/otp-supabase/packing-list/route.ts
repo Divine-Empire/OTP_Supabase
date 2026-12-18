@@ -6,6 +6,7 @@ import { parseHistoryParams, applyHistoryFilters, pageJson , crmFacet } from "@/
 import { requestAccess, scopeRowsByAccess } from "@/lib/request-access"
 import { fetchPackedByOrder } from "@/lib/packed-qty"
 import { createTimer } from "@/lib/server-timing"
+import { urgentAllowedNow, URGENT_WINDOW_MSG } from "@/lib/otp-utils"
 
 // otp_orders.items only carries {item_name, quantity} — it was populated
 // straight from lto_enquiry_items/lto_lead_items, neither of which track an
@@ -947,7 +948,7 @@ export async function POST(request: Request) {
 }
 
 // Hold / unhold and priority of an ORDER (open to every logged-in role). hold_by / hold_at always
-// hold whoever last held or unheld it. A high-priority order cannot be held, and a held one cannot be made high.
+// hold whoever last held or unheld it. An urgent order cannot be held, and a held one cannot be made urgent.
 export async function PUT(request: Request) {
   try {
     const { actorName } = await requestAccess(request)
@@ -956,8 +957,12 @@ export async function PUT(request: Request) {
     if (!orderId || !["hold", "unhold", "priority"].includes(action || "")) {
       return NextResponse.json({ success: false, error: "Missing orderId or invalid action" }, { status: 400 })
     }
-    if (action === "priority" && priority !== "high" && priority !== "low") {
-      return NextResponse.json({ success: false, error: "Priority must be high or low" }, { status: 400 })
+    if (action === "priority" && priority !== "urgent" && priority !== "regular") {
+      return NextResponse.json({ success: false, error: "Priority must be urgent or regular" }, { status: 400 })
+    }
+
+    if (action === "priority" && priority === "urgent" && !urgentAllowedNow()) {
+      return NextResponse.json({ success: false, error: URGENT_WINDOW_MSG }, { status: 403 })
     }
 
     const supabase = getSupabaseAdmin()
@@ -967,13 +972,13 @@ export async function PUT(request: Request) {
 
     let patch: Record<string, unknown>
     if (action === "priority") {
-      if (priority === "high" && order.is_hold) {
-        return NextResponse.json({ success: false, error: "Unhold the order before making it High priority" }, { status: 409 })
+      if (priority === "urgent" && order.is_hold) {
+        return NextResponse.json({ success: false, error: "Unhold the order before making it Urgent" }, { status: 409 })
       }
       patch = { priority }
     } else {
-      if (action === "hold" && order.priority === "high") {
-        return NextResponse.json({ success: false, error: "A High priority order cannot be put on hold. Set it to Low first" }, { status: 409 })
+      if (action === "hold" && order.priority === "urgent") {
+        return NextResponse.json({ success: false, error: "An Urgent order cannot be put on hold. Set it to Regular first" }, { status: 409 })
       }
       patch = { is_hold: action === "hold", hold_by: actorName, hold_at: new Date().toISOString() }
     }
