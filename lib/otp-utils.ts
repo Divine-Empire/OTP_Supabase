@@ -3,7 +3,7 @@
 // Formatters and converters between Supabase Views and UI Table models
 // ==============================================================================
 
-import { summarizeOrderItems } from "@/lib/packed-qty"
+import { summarizeOrderItems, nameKey } from "@/lib/packed-qty"
 import { FIELD_DEFS, FIELD_DB_COLUMN, getSectionForMode, type FieldKey } from "@/lib/dispatch-mode"
 
 // Packaging and Dispatch History has no per-mode static columns (11 modes x
@@ -371,6 +371,13 @@ export function mapDeliveryNoteHistoryRowToUI(row: any): any {
 // already expect. Both the pending and history branches of that API return
 // the same { order, acceptance, inventory } shape, so this mapper doesn't
 // need to guess which endpoint a row came from.
+// Updated rows: tag each item the quotation changed with { delta, isNew } (isNew = nothing of it was accounted before).
+function withChanges(summary: any[], changes?: { name: string; delta: number }[] | null) {
+  if (!changes) return summary
+  const byName = new Map(changes.map((c) => [nameKey(c.name), c.delta]))
+  return summary.map((it) => { const delta = byName.get(nameKey(it.item_name)); return delta ? { ...it, change: { delta, isNew: delta === it.ordered } } : it })
+}
+
 export function mapCheckInventoryRowToUI(row: any): any {
   if (!row) return {}
 
@@ -493,7 +500,7 @@ export function mapCheckInventoryRowToUI(row: any): any {
     rawItems,
     // Process form reference: the order's FULL original item list with how much of each is already
     // packed (all earlier waves) and what is still left. A "new" order has nothing packed yet.
-    orderItemSummary: summarizeOrderItems(order.items, row.packedByName),
+    orderItemSummary: withChanges(summarizeOrderItems(order.items, row.packedByName), scanType === "updated" ? row.changes : null),
     ...itemFields,
   }
 }

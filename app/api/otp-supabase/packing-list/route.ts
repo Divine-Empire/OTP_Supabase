@@ -675,6 +675,8 @@ export async function GET(request: Request) {
       acceptance: updatedAcceptanceMap.get(order.id) || null,
       inventory: null,
       scanType: "updated",
+      // Every item whose quotation qty moved since the last wave (+ added / - reduced); the Process form lists only these.
+      changes: (driftByOrder.get(order.id) || []).map((d) => ({ name: d.name, delta: d.delta })),
       shortageItems: (driftByOrder.get(order.id) || [])
         .filter((d) => d.delta > 0)
         .map((d) => ({

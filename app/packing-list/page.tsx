@@ -343,6 +343,9 @@ export default function CheckInventoryPage() {
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   // Scan Items form: the Order Items reference list is hidden by default (toggle ON = hidden).
   const [hideOrderItems, setHideOrderItems] = useState(true)
+  // Updated orders list only the changed items; this shows the whole quotation instead.
+  const [showAllItems, setShowAllItems] = useState(false)
+  useEffect(() => setShowAllItems(false), [selectedOrder?.orderId])
   useEffect(() => {
     if (isDialogOpen) setHideOrderItems(true)
   }, [isDialogOpen])
@@ -1866,9 +1869,15 @@ export default function CheckInventoryPage() {
                         {selectedOrder?.scanType === "repeat"
                           ? "Order Items — original qty, packed so far, remaining (recheck the Remaining ones in the warehouse)"
                           : selectedOrder?.scanType === "updated"
-                            ? "Order Items — quotation changed; recheck the items with Remaining qty"
+                            ? `Quotation changed in ${(selectedOrder?.orderItemSummary || []).filter((it: any) => it.change).length} item(s) — scan these (+ = added, − = reduced)`
                             : "Order Items (reference — what to pull from the warehouse)"}
                       </Label>
+                      {selectedOrder?.scanType === "updated" && !hideOrderItems && (
+                        <label className="flex shrink-0 cursor-pointer items-center gap-2 text-xs font-medium text-muted-foreground">
+                          <span>Show all items</span>
+                          <Switch checked={showAllItems} onCheckedChange={setShowAllItems} aria-label="Show all items" />
+                        </label>
+                      )}
                       <label className="flex shrink-0 cursor-pointer items-center gap-2 text-xs font-medium text-muted-foreground">
                         <span>Hide</span>
                         <Switch
@@ -1879,7 +1888,8 @@ export default function CheckInventoryPage() {
                       </label>
                     </div>
                     {!hideOrderItems && (() => {
-                      const summary: any[] = selectedOrder?.orderItemSummary || []
+                      const summary: any[] = (selectedOrder?.orderItemSummary || []).filter((it: any) => selectedOrder?.scanType !== "updated" || showAllItems || it.change)
+                      const changeBadge = (c?: { delta: number; isNew: boolean }) => c && (<Badge variant="outline" className={c.isNew ? "border-emerald-300 bg-emerald-50 text-emerald-800" : c.delta > 0 ? "border-amber-300 bg-amber-50 text-amber-800" : "border-red-300 bg-red-50 text-red-700"}>{c.isNew ? `New +${c.delta}` : c.delta > 0 ? `+${c.delta}` : `−${-c.delta}`}</Badge>)
                       const freeLabel = stockInfo?.location ? `Free in ${stockInfo.location}` : "Free stock"
                       if (summary.length === 0) {
                         return <p className="rounded-md border p-3 text-center text-sm text-muted-foreground">No items on this order</p>
@@ -1890,7 +1900,7 @@ export default function CheckInventoryPage() {
                           <div className="divide-y rounded-md border md:hidden">
                             {summary.map((it, idx) => (
                               <div key={idx} className="space-y-1.5 p-2.5">
-                                <p className="break-words text-sm font-medium">{it.item_name}</p>
+                                <p className="break-words text-sm font-medium">{it.item_name} {changeBadge(it.change)}</p>
                                 {it.description && <ClampedText text={it.description} className="text-xs text-muted-foreground" />}
                                 <div className="grid grid-cols-4 gap-1.5 text-center">
                                   <div className="rounded bg-muted/50 px-1 py-1">
@@ -1918,6 +1928,7 @@ export default function CheckInventoryPage() {
                               <TableHeader className="bg-muted/50">
                                 <TableRow>
                                   <TableHead className="font-semibold">Item Name</TableHead>
+                                  {selectedOrder?.scanType === "updated" && <TableHead className="font-semibold">Change</TableHead>}
                                   <TableHead className="text-right font-semibold">Original Ordered</TableHead>
                                   <TableHead className="text-right font-semibold">Already Packed</TableHead>
                                   <TableHead className="text-right font-semibold">Remaining</TableHead>
@@ -1929,6 +1940,7 @@ export default function CheckInventoryPage() {
                                 {summary.map((it, idx) => (
                                   <TableRow key={idx}>
                                     <TableCell className="whitespace-normal">{it.item_name}</TableCell>
+                                    {selectedOrder?.scanType === "updated" && <TableCell>{changeBadge(it.change)}</TableCell>}
                                     <TableCell className="text-right">{it.ordered}</TableCell>
                                     <TableCell className="text-right">{it.packed}</TableCell>
                                     <TableCell className={`text-right font-semibold ${it.remaining > 0 ? "text-amber-700" : "text-emerald-700"}`}>{it.remaining}</TableCell>
