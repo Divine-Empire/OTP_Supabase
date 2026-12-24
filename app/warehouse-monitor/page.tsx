@@ -158,7 +158,7 @@ export default function WarehouseMonitorPage() {
         ...(pl.data as any[]).map((raw) => ({ raw, u: mapCheckInventoryRowToUI(raw) })).filter(({ u }) => !u.isHold).map(({ raw, u }, i) => ({
           key: `pl-${u.orderId}-${raw.scanType}-${i}`, stage: "pl" as const, orderNo: u.orderNo, quotationNo: u.quotationNo, companyName: u.companyName, crmName: u.crmName,
           orderLocation: u.orderLocation, urgent: u.priority === "urgent", invoiceNo: "", clientName: u.contactPersonName || "", clientNo: u.contactNumber || "",
-          sub: raw.scanType === "repeat" ? "Partial" : raw.scanType === "updated" ? "Updated" : "New",
+          sub: u.status,
           items: (u.rawItems || raw.order?.items || []).length, mode: "", planned: ms(raw.acceptance?.check_inventory_planned),
         })),
         ...(m.mi as any[]).map(slim("mi")),

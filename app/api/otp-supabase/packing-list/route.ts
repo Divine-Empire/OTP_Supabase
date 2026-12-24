@@ -696,7 +696,11 @@ export async function GET(request: Request) {
       enrichOrderItemsWithCode(supabase, shaped, renameRes.data || []),
       fetchPackedByOrder(supabase, packedOrderIds as string[]),
     ]))
-    for (const row of shaped) row.packedByName = packedByOrder.get(row.order?.id) || {}
+    for (const row of shaped) {
+      row.packedByName = packedByOrder.get(row.order?.id) || {}
+      // Indent received but nothing of the order ever scanned (the first wave was "Not Available"): it is a first scan, so it sits in New, not Partial.
+      row.awaitingFirstScan = row.scanType === "repeat" && Object.values(row.packedByName).every((q) => !q)
+    }
 
     // Backfill item codes for any shortageItems entry still missing one
     // (new "updated" rows, and drift-merged entries appended to "repeat"
@@ -761,6 +765,17 @@ export async function POST(request: Request) {
     }
 
     const supabase = getSupabaseAdmin()
+
+    // A fresh scan (no ledger-tracked item) must not open a second indent while an earlier one is still waiting for Material Received.
+    if (!items.some((it) => it.shortageLedgerId)) {
+      const [{ count: openIndents }, { count: openLedger }] = await Promise.all([
+        supabase.from("otp_indent_creation").select("id", { count: "exact", head: true }).eq("order_id", orderId).is("material_received", null),
+        supabase.from("otp_check_inventory_shortage").select("id", { count: "exact", head: true }).eq("order_id", orderId).eq("status", "pending"),
+      ])
+      if (openIndents || openLedger) {
+        return NextResponse.json({ success: false, error: "This order already has an indent / shortage pending — scan it after the material is received" }, { status: 409 })
+      }
+    }
 
     // `serials` (the individually-numbered QR labels scanned for this item,
     // if any — see packing-list/page.tsx) rides along into

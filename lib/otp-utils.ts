@@ -468,7 +468,9 @@ export function mapCheckInventoryRowToUI(row: any): any {
     // this order was already (fully) scanned before.
     scanType,
     // UI label only: the stored scan type stays "repeat" ("Partial" = a re-pack of a partly packed order).
-    status: scanType === "repeat" ? "Partial" : scanType === "updated" ? "Updated" : "New",
+    // awaitingFirstScan: indent received for an order with nothing scanned yet -> first scan, so New tab + "Material Received" badge.
+    status: row.awaitingFirstScan ? "Material Received" : scanType === "repeat" ? "Partial" : scanType === "updated" ? "Updated" : "New",
+    tab: row.awaitingFirstScan ? "new" : scanType,
 
     // History-only: item names whose live quotation now wants LESS than
     // what's already been processed for this order — see

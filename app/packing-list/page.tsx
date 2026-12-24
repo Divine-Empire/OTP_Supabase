@@ -626,14 +626,14 @@ export default function CheckInventoryPage() {
   const pendingCounts = useMemo(
     () =>
       ({
-        ...Object.fromEntries(PENDING_TABS.map((t) => [t.id, filteredOrders.filter((o) => !o.isHold && o.scanType === t.scanType).length])),
+        ...Object.fromEntries(PENDING_TABS.map((t) => [t.id, filteredOrders.filter((o) => !o.isHold && o.tab === t.scanType).length])),
         hold: filteredOrders.filter((o) => o.isHold).length,
       }) as Record<string, number>,
     [filteredOrders]
   )
   const pendingOrders = useMemo(() => {
     const tab = PENDING_TABS.find((t) => t.id === currentTab)
-    const rows = currentTab === "hold" ? filteredOrders.filter((o) => o.isHold) : filteredOrders.filter((o) => !o.isHold && (!tab || o.scanType === tab.scanType))
+    const rows = currentTab === "hold" ? filteredOrders.filter((o) => o.isHold) : filteredOrders.filter((o) => !o.isHold && (!tab || o.tab === tab.scanType))
     // Urgent first; the sort is stable, so the existing order is kept inside each group.
     return [...rows].sort((a, b) => Number(b.priority === "urgent") - Number(a.priority === "urgent"))
   }, [filteredOrders, currentTab])
@@ -1536,7 +1536,7 @@ export default function CheckInventoryPage() {
         )
       case "status":
         return (
-          <Badge variant={value === "Updated" ? "destructive" : value === "Partial" ? "secondary" : "default"}>
+          <Badge variant={value === "Updated" ? "destructive" : (value === "Partial" || value === "Material Received") ? "secondary" : "default"}>
             {value || "New"}
           </Badge>
         )
@@ -2297,6 +2297,10 @@ export default function CheckInventoryPage() {
                     <Button variant="outline" onClick={() => setIsDialogOpen(false)}>
                       Cancel
                     </Button>
+                    {scanRows.length === 0 && (
+                      // Zero stock: skips scanning; the preview step shows "Not Available" and Submit raises the indent for the full qty.
+                      <Button variant="outline" onClick={handleCompare}>Nothing in stock</Button>
+                    )}
                     <Button onClick={handleCompare} disabled={scanRows.length === 0} className="gap-2">
                       <ArrowLeftRight className="h-4 w-4" />
                       Compare
