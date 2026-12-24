@@ -229,7 +229,7 @@ export function GlobalSearch() {
                   <div className="space-y-1">
                     {o.waves.map((w, i) => (
                       <div key={w.waveId} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                        <span className="w-20 shrink-0 font-medium">{w.invoiceNumber || `Wave ${i + 1}`}</span>
+                        <span className="shrink-0 font-medium">{w.invoiceNumber || `Wave ${i + 1}`}</span>
                         {w.complete ? (
                           <span className="rounded bg-success/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-success">Completed</span>
                         ) : (

@@ -4,7 +4,7 @@ import { subGodownFor } from "@/lib/locations"
 import { syncWaveReservation } from "@/lib/ims-reservation"
 import { parseHistoryParams, applyHistoryFilters, pageJson , crmFacet } from "@/lib/history-filters"
 import { requestAccess, scopeRowsByAccess } from "@/lib/request-access"
-import { fetchPackedByOrder } from "@/lib/packed-qty"
+import { fetchPackedByOrder, orderHeadroom } from "@/lib/packed-qty"
 import { createTimer } from "@/lib/server-timing"
 import { urgentAllowedNow, URGENT_WINDOW_MSG } from "@/lib/otp-utils"
 
@@ -1050,6 +1050,7 @@ export async function PATCH(request: Request) {
     const ownFree = new Map<string, number>()
     for (const f of freed || []) ownFree.set(nameKey(f.item_name), (ownFree.get(nameKey(f.item_name)) || 0) + Number(f.qty_remaining))
 
+    const headroom = await orderHeadroom(supabase, inv.order_id)
     const needsSrn = await srnLookup(supabase, (inv.items || []) as any[])
     // Pass 1 (no writes): validate and plan every item.
     const plan = []
@@ -1059,7 +1060,8 @@ export async function PATCH(request: Request) {
       const oldScanned = Number(it.scanned_qty) || 0
       const oldShortage = Number(it.shortage_qty) || 0
       const newScanned = reasonByName.has(key) && scannedByName.has(key) ? scannedByName.get(key)! : oldScanned
-      const maxScanned = oldOrdered + (ownFree.get(key) || 0)
+      // Also never past the order's total qty across all waves (otp_orders.items).
+      const maxScanned = Math.min(oldOrdered + (ownFree.get(key) || 0), oldScanned + (headroom[key] ?? 0))
       if (!Number.isInteger(newScanned) || newScanned < 0 || newScanned > maxScanned) {
         return NextResponse.json(
           { success: false, error: `${it.item_name}: scanned qty must be a whole number between 0 and ${maxScanned}` },

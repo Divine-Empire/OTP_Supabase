@@ -41,6 +41,20 @@ export async function fetchPackedByOrder(
   return packedByOrder
 }
 
+// Qty still unpacked per item name for one order (otp_orders.items minus every wave's scanned qty): a wave edit may raise by at most this.
+export async function orderHeadroom(supabase: SupabaseClient, orderId: string): Promise<Record<string, number>> {
+  const { data, error } = await supabase.from("otp_orders").select("items").eq("id", orderId).maybeSingle()
+  if (error) throw error
+  const packed = (await fetchPackedByOrder(supabase, [orderId])).get(orderId) || {}
+  const room: Record<string, number> = {}
+  for (const it of (data?.items || []) as any[]) {
+    const k = nameKey(it.item_name)
+    room[k] = (room[k] || 0) + (Number(it.quantity) || 0)
+  }
+  for (const k in room) room[k] = Math.max(room[k] - (packed[k] || 0), 0)
+  return room
+}
+
 export interface OrderItemSummary {
   item_name: string
   description: string

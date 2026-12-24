@@ -5,7 +5,7 @@ import { parseHistoryParams, applyHistoryFilters, pageJson , crmFacet } from "@/
 import { requestAccess, scopeRowsByAccess } from "@/lib/request-access"
 import { getStageTatMinutes, addTatMinutes } from "@/lib/tat"
 
-const nameKey = (name?: string | null) => (name || "").trim().toLowerCase()
+import { nameKey, orderHeadroom } from "@/lib/packed-qty"
 
 // Sums {item_name, qty} rows by nameKey() — used to diff "what was queued"
 // against "what's being submitted now" so a qty reduction (see POST) can be
@@ -360,6 +360,12 @@ export async function PATCH(request: Request) {
     if (freedError) throw freedError
     const orderedByName = new Map<string, number>(((inv?.items || []) as any[]).map((it) => [nameKey(it.item_name), Number(it.ordered_qty) || 0]))
     for (const f of freed || []) orderedByName.set(nameKey(f.item_name), (orderedByName.get(nameKey(f.item_name)) || 0) + Number(f.qty_remaining))
+    // Never past the order's total qty across all waves (otp_orders.items).
+    const headroom = await orderHeadroom(supabase, row.order_id)
+    for (const it of (inv?.items || []) as any[]) {
+      const k = nameKey(it.item_name)
+      orderedByName.set(k, Math.min(orderedByName.get(k) ?? 0, (Number(it.scanned_qty) || 0) + (headroom[k] ?? 0)))
+    }
 
     const changed: { item_name: string; from_qty: number; to_qty: number; reason: string }[] = []
     for (const it of items || []) {
