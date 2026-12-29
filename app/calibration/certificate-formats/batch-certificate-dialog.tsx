@@ -37,6 +37,8 @@ interface Prefill {
   invoiceDate: string
   invoiceNumber?: string
   items: PrefillItem[]
+  // Certificate already delivered before drafts existed: numbers are typed in (no counter), no PDF download.
+  legacy?: boolean
   nextCertificateNumber: string
   nextAutoLevelNumber?: string
   nextTotalStationNumber?: string
@@ -194,10 +196,18 @@ export function BatchCertificateDialog({
     setWarrantyMonths(DEFAULT_WARRANTY_MONTHS)
     setReserved({ common: [], auto_level: [], total_station: [] })
     reservedRef.current = { common: [], auto_level: [], total_station: [] }
-    fetch(`/api/otp-supabase/calibration/certificate-prefill?makeInvoiceId=${encodeURIComponent(makeInvoiceId)}`)
+    const q = encodeURIComponent(makeInvoiceId)
+    // Numbers of an earlier Generate for this wave (saved draft) are reused, so re-generating after a refresh burns none.
+    const draftReq = fetch(`/api/otp-supabase/calibration/certificate-draft?makeInvoiceId=${q}`).then((r) => r.json()).catch(() => null)
+    fetch(`/api/otp-supabase/calibration/certificate-prefill?makeInvoiceId=${q}`)
       .then((r) => r.json())
-      .then((json) => {
+      .then(async (json) => {
+        const draft = await draftReq
         if (cancelled) return
+        const seeded: Record<Series, string[]> = { common: [], auto_level: [], total_station: [] }
+        for (const c of (draft?.snapshot as CertificateSnapshot | null)?.certs ?? []) seeded[seriesOfFormat(c.formatId)].push(c.values.certificateNo)
+        reservedRef.current = seeded
+        setReserved(seeded)
         if (!json.success) throw new Error(json.error || "Could not load certificate details")
         const p: Prefill = json.data
         setPrefill(p)
@@ -311,6 +321,7 @@ export function BatchCertificateDialog({
     const autoLevel = yearSeries(prefill?.nextAutoLevelNumber)
     const totalStation = yearSeries(prefill?.nextTotalStationNumber)
     const used: Record<Series, number> = { common: 0, auto_level: 0, total_station: 0 }
+    if (prefill?.legacy) return certs
     return certs.map((c) => {
       const s = seriesOfFormat(formats[c.itemIdx])
       const k = used[s]++
@@ -354,10 +365,11 @@ export function BatchCertificateDialog({
   const handleGenerate = async () => {
     const invalid = firstInvalid(numbered)
     if (invalid) return toast.error(invalid)
+    if (prefill?.legacy && numbered.some((c) => !c.values.certificateNo?.trim())) return toast.error("Enter the delivered Certificate No. on every certificate")
     setBusy(true)
     try {
       // Per number series, take only the numbers still missing from its counter, so re-generating is free.
-      for (const s of SERIES) {
+      for (const s of prefill?.legacy ? [] : SERIES) {
         const total = certs.filter((c) => seriesOfFormat(formats[c.itemIdx]) === s).length
         const need = total - reservedRef.current[s].length
         if (need <= 0) continue
@@ -374,13 +386,13 @@ export function BatchCertificateDialog({
       const used: Record<Series, number> = { common: 0, auto_level: 0, total_station: 0 }
       const final = certs.map((c) => {
         const s = seriesOfFormat(formats[c.itemIdx])
-        return { ...c, values: { ...c.values, certificateNo: reservedRef.current[s][used[s]++] } }
+        return prefill?.legacy ? c : { ...c, values: { ...c.values, certificateNo: reservedRef.current[s][used[s]++] } }
       })
       const blob = await certificatesPdfBlob(toPdfInput(final))
       const inv = prefill?.invoiceNumber || invoiceNumber || orderNo || "order"
       const safeInvoiceNo = String(inv).trim().replace(/[/\\?%*:|"<>]/g, "_").replace(/\s+/g, "_")
       const filename = `calibration_certificate_${safeInvoiceNo}.pdf`
-      downloadBlob(blob, filename)
+      if (!prefill?.legacy) downloadBlob(blob, filename) // legacy: the delivered PDF already exists
       // What the Certi. Hardcopy stage prefills from: each certificate exactly as it was printed.
       const snapshot: CertificateSnapshot = {
         certs: final.map((c) => ({
@@ -390,6 +402,13 @@ export function BatchCertificateDialog({
           values: c.values,
         })),
       }
+      // Best effort: without it the PDF still attaches this session, it just would not survive a refresh.
+      const saved = await fetch("/api/otp-supabase/calibration/certificate-draft", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ makeInvoiceId, snapshot }),
+      }).then((r) => r.json()).catch(() => null)
+      if (!saved?.success) toast.warning("Certificate details could not be saved; Process before refreshing this page.")
       onGenerated(new File([blob], filename, { type: "application/pdf" }), final.map((c) => c.values.certificateNo), snapshot)
       toast.success(`${final.length} certificate${final.length === 1 ? "" : "s"} generated. The PDF is attached to the Process form.`)
     } catch (e) {
@@ -565,7 +584,7 @@ export function BatchCertificateDialog({
                               values={c.values}
                               onChange={(key, value) => setField(c.id, key, value)}
                               idPrefix={c.id}
-                              hideKeys={["certificateNo"]}
+                              hideKeys={prefill?.legacy ? [] : ["certificateNo"]}
                               compact
                             />
                           </div>

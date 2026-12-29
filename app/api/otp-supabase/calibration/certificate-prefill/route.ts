@@ -66,9 +66,11 @@ export async function GET(request: Request) {
     })
 
     const order = (row as any).order || {}
+    const { data: legacy } = await supabase.from("otp_make_invoice").select("certificate_legacy").eq("id", makeInvoiceId).maybeSingle()
     return NextResponse.json({
       success: true,
       data: {
+        legacy: !!legacy?.certificate_legacy,
         companyName: order.company_name || "",
         shippingAddress: order.shipping_address || "",
         invoiceDate: row.invoice_date || "",

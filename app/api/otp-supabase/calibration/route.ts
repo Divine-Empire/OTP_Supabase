@@ -137,6 +137,7 @@ export async function POST(request: Request) {
       .single()
 
     if (error) throw error
+    await supabase.from("otp_make_invoice").update({ certificate_draft: null }).eq("id", makeInvoiceId) // processed: the draft is no longer needed
 
     return NextResponse.json({ success: true, data })
   } catch (err: any) {

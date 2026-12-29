@@ -14,6 +14,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { CertificateDialog } from "./certificate-formats/certificate-dialog"
 import { EditCertificateDialog } from "./edit-certificate-dialog"
 import { BatchCertificateDialog, type CertificateSnapshot } from "./certificate-formats/batch-certificate-dialog"
+import { certificatesPdfBlob } from "./certificate-formats/certificates-pdf.jsx"
 import { useStageList } from "@/hooks/use-stage-list"
 import { useAuth } from "@/components/auth-provider"
 import { mapCalibrationPendingRowToUI, mapCalibrationHistoryRowToUI } from "@/lib/otp-utils"
@@ -175,9 +176,24 @@ export default function CalibrationPage() {
     return () => URL.revokeObjectURL(url)
   }, [certificateUploadFile])
 
-  const handleProcess = (order: any) => {
+  const handleProcess = async (order: any) => {
     setSelectedOrder(order)
-    const generated = generatedPdfs[order.makeInvoiceId || order.id] || null
+    const key = order.makeInvoiceId || order.id
+    let generated = generatedPdfs[key] || null
+    if (!generated) {
+      // Not generated in this page-load (e.g. after a refresh): rebuild the PDF from the saved draft, same numbers.
+      try {
+        const { snapshot } = await (await fetch(`/api/otp-supabase/calibration/certificate-draft?makeInvoiceId=${encodeURIComponent(key)}`)).json()
+        if (snapshot?.certs?.length) {
+          const blob = await certificatesPdfBlob(snapshot.certs.map((c: any) => ({ formatId: c.formatId, values: c.values })))
+          const file = new File([blob], `calibration_certificate_${order.orderNo || "order"}.pdf`, { type: "application/pdf" })
+          generated = { file, numbers: snapshot.certs.map((c: any) => c.values.certificateNo), snapshot }
+          setGeneratedPdfs((prev) => ({ ...prev, [key]: generated! }))
+        }
+      } catch (e) {
+        console.error("Could not restore the saved certificate draft:", e)
+      }
+    }
     // First and last certificate number of the generated PDF; one number when there is only one.
     const nums = generated?.numbers || []
     setCertificateNumber(nums.length > 1 ? `${nums[0]} - ${nums[nums.length - 1]}` : nums[0] || "")
