@@ -57,7 +57,7 @@ export async function GET(request: Request) {
     const clientType = sp.get("clientType") || ""
 
     let q = supabase
-      .from("lto_client_master_with_status")
+      .from("lto_client_master_list")
       .select(SELECT_COLS, { count: "exact" })
       .order("company_name", { ascending: true })
       .order("gst_number", { ascending: true })
