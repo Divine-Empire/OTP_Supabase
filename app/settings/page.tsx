@@ -20,6 +20,15 @@ import { formatCategoryLabel } from "./dropdown-helpers"
 import { ORDER_LOCATIONS, ALL_LOCATIONS } from "@/lib/locations"
 import { StatusTabs, useConfirmDialog } from "@/components/shared"
 
+// Same values as login.job_role (ACCESS_AND_DASHBOARD_RULES.md), the ones OTP has work for.
+const JOB_ROLES = [
+  { value: "admin", label: "Admin" },
+  { value: "crm", label: "CRM" },
+  { value: "warehouse", label: "Warehouse" },
+  { value: "accountant", label: "Accountant" },
+  { value: "calibration", label: "Calibration" },
+]
+
 interface User {
   id: string
   username: string
@@ -29,6 +38,8 @@ interface User {
   assignedSteps: string[]
   assignedCrmNames: string[]
   location: string
+  jobRole: string
+  isHod: boolean
 }
 
 interface StageTat {
@@ -96,6 +107,8 @@ export default function SettingsPage() {
     assignedSteps: [] as string[],
     assignedCrmNames: [] as string[],
     location: "" as string,
+    jobRole: "" as string,
+    isHod: false,
   })
   const [crmNameOptions, setCrmNameOptions] = useState<string[]>([])
 
@@ -142,6 +155,8 @@ export default function SettingsPage() {
           assignedSteps: Array.isArray(u.assigned_steps) ? u.assigned_steps : [],
           assignedCrmNames: Array.isArray(u.assigned_crm_names) ? u.assigned_crm_names : [],
           location: u.location || "",
+          jobRole: u.job_role || "",
+          isHod: u.is_hod === true,
         }))
         setUsers(usersData)
         setPasswordsVisible(result.passwordsVisible === true)
@@ -244,6 +259,8 @@ export default function SettingsPage() {
       assignedSteps: [],
       assignedCrmNames: [],
       location: "",
+      jobRole: "",
+      isHod: false,
     })
     setShowPassword(false)
     setIsUserDialogOpen(true)
@@ -262,6 +279,8 @@ export default function SettingsPage() {
       assignedSteps: user.role === "admin" ? allSteps.map((s) => s.id) : user.assignedSteps,
       assignedCrmNames: user.role === "admin" ? crmNameOptions : user.assignedCrmNames || [],
       location: user.role === "admin" ? ALL_LOCATIONS : user.location || "",
+      jobRole: user.jobRole,
+      isHod: user.isHod,
     })
     setShowPassword(true)
     setIsUserDialogOpen(true)
@@ -342,6 +361,8 @@ export default function SettingsPage() {
             assignedSteps: finalAssignedSteps,
             assignedCrmNames: finalAssignedCrmNames,
             location: finalLocation,
+            jobRole: userFormData.jobRole,
+            isHod: userFormData.isHod,
           }),
         })
       } else {
@@ -356,6 +377,8 @@ export default function SettingsPage() {
             assignedSteps: finalAssignedSteps,
             assignedCrmNames: finalAssignedCrmNames,
             location: finalLocation,
+            jobRole: userFormData.jobRole,
+            isHod: userFormData.isHod,
           }),
         })
       }
@@ -1087,6 +1110,35 @@ export default function SettingsPage() {
                     ))}
                   </SelectContent>
                 </Select>
+              </div>
+              <div className="space-y-2">
+                <Label>Dashboard Role</Label>
+                <p className="text-xs text-muted-foreground">
+                  Decides which numbers this user&apos;s dashboard shows. HOD sees the whole team and each member&apos;s breakup.
+                  Left empty, the linked login&apos;s role is used.
+                </p>
+                <Select
+                  value={userFormData.jobRole || "NONE"}
+                  onValueChange={(value) => setUserFormData((prev) => ({ ...prev, jobRole: value === "NONE" ? "" : value }))}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Not set" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="NONE">Not set</SelectItem>
+                    {JOB_ROLES.map((r) => (
+                      <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <div className="flex items-center space-x-2">
+                  <Checkbox
+                    id="user-is-hod"
+                    checked={userFormData.isHod}
+                    onCheckedChange={(checked) => setUserFormData((prev) => ({ ...prev, isHod: checked === true }))}
+                  />
+                  <Label htmlFor="user-is-hod" className="text-sm font-normal cursor-pointer">HOD</Label>
+                </div>
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <Button variant="outline" onClick={() => setIsUserDialogOpen(false)}>

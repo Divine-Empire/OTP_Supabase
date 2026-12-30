@@ -32,7 +32,7 @@ export async function GET(request: Request) {
       isAdmin = caller?.role === "admin" && caller?.is_active === true
     }
 
-    const columns = "id, username, full_name, role, assigned_steps, assigned_crm_names, warehouse_page_access, location, default_godown, is_active, created_at, updated_at"
+    const columns = "id, username, full_name, role, assigned_steps, assigned_crm_names, warehouse_page_access, location, default_godown, job_role, is_hod, is_active, created_at, updated_at"
     const { data, error } = await supabase
       .from("otp_users")
       .select(isAdmin ? `${columns}, password_hash` : columns)
@@ -128,7 +128,7 @@ export async function POST(request: Request) {
     // Create User Action (Settings page)
     const denied = await denyUnlessAdmin(request)
     if (denied) return denied
-    const { username, fullName, password, role, assignedSteps, assignedCrmNames, warehousePageAccess, location, defaultGodown } = body
+    const { username, fullName, password, role, assignedSteps, assignedCrmNames, warehousePageAccess, location, defaultGodown, jobRole, isHod } = body
     if (!username || !fullName) {
       return NextResponse.json(
         { success: false, error: "Username and Full Name are required" },
@@ -148,6 +148,8 @@ export async function POST(request: Request) {
         warehouse_page_access: warehousePageAccess || null,
         location: location || null,
         default_godown: defaultGodown || null,
+        job_role: jobRole || null,
+        is_hod: typeof isHod === "boolean" ? isHod : null,
       }])
       .select()
       .single()
@@ -169,7 +171,7 @@ export async function PUT(request: Request) {
     const denied = await denyUnlessAdmin(request)
     if (denied) return denied
     const body = await request.json()
-    const { id, username, fullName, password, role, assignedSteps, assignedCrmNames, warehousePageAccess, location, defaultGodown, isActive } = body
+    const { id, username, fullName, password, role, assignedSteps, assignedCrmNames, warehousePageAccess, location, defaultGodown, jobRole, isHod, isActive } = body
 
     if (!id && !username) {
       return NextResponse.json({ success: false, error: "User ID or username required" }, { status: 400 })
@@ -186,6 +188,8 @@ export async function PUT(request: Request) {
     if (warehousePageAccess !== undefined) updateData.warehouse_page_access = warehousePageAccess
     if (location !== undefined) updateData.location = location
     if (defaultGodown !== undefined) updateData.default_godown = defaultGodown
+    if (jobRole !== undefined) updateData.job_role = jobRole || null
+    if (isHod !== undefined) updateData.is_hod = isHod
     if (isActive !== undefined) updateData.is_active = isActive
 
     let query = supabase.from("otp_users").update(updateData)
