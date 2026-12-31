@@ -5,8 +5,8 @@ import { crmNames, crmScopeFor } from "@/lib/crm-scope"
 import { ORDER_LOCATIONS } from "@/lib/locations"
 
 // The CRM Dashboard cards from otp_dashboard_crm() (Database/114). Filters come as repeated
-// ?crm= / ?location= params; "*" = all, absent = the caller's default. A CRM defaults to its own CRM
-// but may look at any CRM; location is pinned to the login's own location (never from the browser).
+// ?crm= / ?location= params; "*" = all, absent = the caller's default. A CRM login with
+// role "user" is pinned to its own CRM; admin and HOD may pick any. Location is pinned to the login's own location (never from the browser).
 // "Is a CRM" follows job_role (otp_users, else the linked login), not role: an OTP admin whose
 // job_role is crm still lands on their own numbers. HOD / admin job_role = whole team by default.
 // Response: { total, byCrm } counts + the filters applied (null = all) + the dropdown options.
@@ -34,11 +34,10 @@ export async function GET(request: Request) {
 
     const role = await dashboardRole(access.userId)
     const ownCrm = role.jobRole === "crm" && !role.isHod ? await crmScopeFor(role.fullName) : null
-    const defaultCrms = ownCrm ? [ownCrm] : access.crmScoped ? access.crmNames : null
 
-    const crmOptions = [...new Set(await crmNames())].sort()
+    const crmOptions = access.crmScoped ? access.crmNames : [...new Set(await crmNames())].sort()
     const locOptions = access.location ? [access.location] : ORDER_LOCATIONS.map((l) => l.label)
-    const crms = pick("crm", defaultCrms, crmOptions)
+    const crms = access.crmScoped ? access.crmNames : pick("crm", ownCrm ? [ownCrm] : null, crmOptions)
     const locations = access.location ? [access.location] : pick("location", null, locOptions)
 
     const { data, error } = await getSupabaseAdmin().rpc("otp_dashboard_crm", { p_crms: crms, p_locations: locations })

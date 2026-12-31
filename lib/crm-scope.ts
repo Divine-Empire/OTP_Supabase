@@ -25,3 +25,14 @@ export async function crmScopeFor(fullName: string | null | undefined): Promise<
   const hit = (await crmNames()).find((n) => normalize(n) === me)
   return hit ?? null
 }
+
+// The CRM a "user" login is limited to; null for a HOD (Settings > HOD, else the linked login's flag), who sees every CRM.
+export async function crmLimitFor(user: { full_name: string | null; is_hod: boolean | null; login_id: string | null }): Promise<string | null> {
+  const crm = await crmScopeFor(user.full_name)
+  if (!crm || user.is_hod) return null
+  if (user.is_hod == null && user.login_id) {
+    const { data } = await getSupabaseAdmin().from("login").select("is_hod").eq("id", user.login_id).maybeSingle()
+    if (data?.is_hod) return null
+  }
+  return crm
+}

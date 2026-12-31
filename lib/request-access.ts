@@ -1,7 +1,7 @@
 import { getSupabaseAdmin } from "@/lib/supabase"
 import { readSessionFromRequest } from "@/lib/session"
 import { ALL_LOCATIONS } from "@/lib/locations"
-import { crmScopeFor } from "@/lib/crm-scope"
+import { crmLimitFor } from "@/lib/crm-scope"
 
 // Who is calling and what they may see — decided on the server from the signed
 // session cookie, never from query params the browser can edit. The user row is
@@ -15,7 +15,7 @@ export interface RequestAccess {
   actorName: string | null
   isAdmin: boolean
   restricted: boolean
-  // true only when the login is one of the CRMs (full name matches an lto_dropdown crm_name);
+  // true only when the login is one of the CRMs (full name matches an lto_dropdown crm_name) and not a HOD;
   // then crmNames = [that CRM]. Every other non-admin login is not limited by CRM.
   crmScoped: boolean
   crmNames: string[]
@@ -31,14 +31,14 @@ export async function requestAccess(request: Request): Promise<RequestAccess> {
   if (!session) return DENIED
   const { data: user } = await getSupabaseAdmin()
     .from("otp_users")
-    .select("role, is_active, location, full_name, username")
+    .select("role, is_active, location, full_name, username, is_hod, login_id")
     .eq("id", session.uid)
     .maybeSingle()
   if (!user || !user.is_active) return DENIED
   const actorName = user.full_name || user.username || null
   if (user.role === "admin") return { userId: session.uid, actorName, isAdmin: true, restricted: false, crmScoped: false, crmNames: [], location: "" }
   const location = user.location && user.location !== ALL_LOCATIONS ? user.location : ""
-  const crm = await crmScopeFor(user.full_name)
+  const crm = await crmLimitFor(user)
   return { userId: session.uid, actorName, isAdmin: false, restricted: true, crmScoped: !!crm, crmNames: crm ? [crm] : [], location }
 }
 

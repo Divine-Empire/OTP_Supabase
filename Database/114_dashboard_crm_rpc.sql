@@ -3,7 +3,7 @@
 --
 -- otp_dashboard_crm(p_crms, p_locations): the CRM Dashboard cards, as distinct-order counts for the
 -- IST calendar day. Returns { total: {...}, byCrm: { "<crm>": {...} } }; each map has key "orders"
--- (orders created today) and, per stage (accept, indent, recv, deliv):
+-- (orders created today) and, per stage (accept, indent, recv, preinv, deliv):
 --   <stage>_target    planned today
 --   <stage>_done      finished today, except the overdue ones counted in _od_done
 --   <stage>_od_target overdue at the start of today: planned before today and not finished before today
@@ -50,6 +50,9 @@ w AS (
          x.material_received IS NULL, NOT x.cancelled
   -- 'No' = material did not come: closed without a receipt, its qty goes back to Packing List as shortage
   FROM o JOIN ind x ON x.order_id = o.id WHERE x.indent_created_at IS NOT NULL AND x.material_received IS DISTINCT FROM 'No'
+  -- Pre-Invoice stores no planned date: a wave is due the day Packing List sends it
+  UNION ALL SELECT 'preinv', o.id, x.id, o.crm, x.created_at, x.invoiced_at, x.status = 'pending', true
+  FROM o JOIN public.otp_pre_invoice_queue x ON x.order_id = o.id WHERE x.status <> 'cancelled'
   -- older delivery reports were never filed: only those due from 1 Dec 2026 count as overdue
   UNION ALL SELECT 'deliv', o.id, x.id, o.crm, x.delivery_report_planned, r.created_at,
          x.delivery_report_planned IS NOT NULL AND r.id IS NULL, x.delivery_report_planned >= '2026-12-01 00:00+05:30'

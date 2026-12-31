@@ -1,7 +1,9 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
+import Link from "next/link"
 import { RefreshCw } from "lucide-react"
+import { useAuth } from "@/components/auth-provider"
 import { Button } from "@/components/ui/button"
 import { DelayReportCard } from "@/components/dashboard/delay-report-card"
 import { ErrorDisplay } from "@/components/dashboard/error-display"
@@ -9,13 +11,15 @@ import { LoadingSpinner } from "@/components/dashboard/loading-spinner"
 import { MultiSelect } from "@/components/dashboard/multi-select"
 import { MainLayout } from "@/components/layout/main-layout"
 
-// `key` = key prefix of otp_dashboard_crm (Database/114).
+// `key` = key prefix of otp_dashboard_crm (Database/114). `step` = the stage page (path and access step) its
+// numbers open; only for pages that read ?due= / ?crm= / ?location= (lib/deep-link.ts).
 type Counts = Record<string, number>
 type Pair = readonly [done: number, target: number]
-const STAGES = [
-  { key: "accept", title: "Order Acceptable", note: "Orders accepted out of planned" },
+const STAGES: { key: string; title: string; note: string; step?: string }[] = [
+  { key: "accept", title: "Order Acceptable", note: "Orders accepted out of planned", step: "order-acceptable" },
   { key: "indent", title: "Indent Generation", note: "Indents raised or rejected" },
   { key: "recv", title: "Material Receiving", note: "Orders received out of planned" },
+  { key: "preinv", title: "Pre-Invoice", note: "Pre-Invoices submitted out of received" },
   { key: "deliv", title: "Orders Delivered", note: "Reports filed (overdue since 1 Dec)" },
 ]
 const pair = (m: Counts, key: string): Pair => [m[`${key}_done`] ?? 0, m[`${key}_target`] ?? 0]
@@ -38,11 +42,13 @@ const toneOf = (p: Pair) => {
 const RADIUS = 35
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS
 
-function TargetRing({ label, counts }: { label: string; counts: Pair }) {
+const LINK = "rounded-md transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+
+function TargetRing({ label, counts, href }: { label: string; counts: Pair; href?: string }) {
   const text = counts.join("/")
   const share = shareOf(counts)
   const tone = toneOf(counts)
-  return (
+  const ring = (
     <div className="flex flex-col items-center gap-1">
       <div className="relative h-24 w-24">
         <svg viewBox="0 0 80 80" className="h-full w-full -rotate-90" aria-hidden="true">
@@ -62,6 +68,13 @@ function TargetRing({ label, counts }: { label: string; counts: Pair }) {
       <p className="text-xs font-medium">{label}</p>
     </div>
   )
+  return href ? <Link href={href} title={`Open ${label.toLowerCase()} pending orders`} className={`${LINK} -m-1 justify-self-center p-1`}>{ring}</Link> : ring
+}
+
+function PendingCount({ count, href }: { count: number; href?: string }) {
+  const cls = "whitespace-nowrap text-xs text-muted-foreground"
+  const body = <>Pending <span className="text-sm font-semibold tabular-nums text-foreground">{count}</span></>
+  return href ? <Link href={href} title="Open all pending orders" className={`${cls} ${LINK} -mx-1 px-1`}>{body}</Link> : <p className={cls}>{body}</p>
 }
 
 function PairText({ counts }: { counts: Pair }) {
@@ -111,13 +124,13 @@ function CrmBreakup({ byCrm }: { byCrm: Record<string, Counts> }) {
           <thead>
             <tr>
               <th scope="col" rowSpan={2} className={`py-2 pr-3 text-left align-bottom ${head}`}>CRM</th>
-              <th scope="col" rowSpan={2} className={`px-3 py-2 text-center align-bottom ${head}`}>Today&apos;s orders</th>
-              {STAGES.map((s) => <th key={s.key} scope="colgroup" colSpan={2} className={`px-3 pt-2 text-center font-semibold ${edge}`}>{s.title}</th>)}
+              <th scope="col" rowSpan={2} className={`px-2 py-2 text-center align-bottom ${head}`}>Today&apos;s orders</th>
+              {STAGES.map((s) => <th key={s.key} scope="colgroup" colSpan={2} className={`px-2 pt-2 text-center font-semibold ${edge}`}>{s.title}</th>)}
             </tr>
             <tr className="text-xs">
               {STAGES.flatMap((s) => [
-                <th key={s.key} scope="col" className={`px-3 py-1.5 text-center ${head} ${edge}`}>Today</th>,
-                <th key={`${s.key}_od`} scope="col" className={`px-3 py-1.5 text-center ${head}`}>Overdue</th>,
+                <th key={s.key} scope="col" className={`px-2 py-1.5 text-center ${head} ${edge}`}>Today</th>,
+                <th key={`${s.key}_od`} scope="col" className={`px-2 py-1.5 text-center ${head}`}>Overdue</th>,
               ])}
             </tr>
           </thead>
@@ -125,10 +138,10 @@ function CrmBreakup({ byCrm }: { byCrm: Record<string, Counts> }) {
             {rows.map(({ crm, m }) => (
               <tr key={crm} className="hover:bg-secondary/60">
                 <th scope="row" className="py-2.5 pr-3 text-left font-medium">{crm}</th>
-                <td className="px-3 text-center tabular-nums">{m.orders ?? 0}</td>
+                <td className="px-2 text-center tabular-nums">{m.orders ?? 0}</td>
                 {STAGES.flatMap((s) => [
-                  <td key={s.key} className={`px-3 text-center ${edge}`}><PairText counts={pair(m, s.key)} /></td>,
-                  <td key={`${s.key}_od`} className="px-3 text-center"><PairText counts={pair(m, `${s.key}_od`)} /></td>,
+                  <td key={s.key} className={`px-2 text-center ${edge}`}><PairText counts={pair(m, s.key)} /></td>,
+                  <td key={`${s.key}_od`} className="px-2 text-center"><PairText counts={pair(m, `${s.key}_od`)} /></td>,
                 ])}
               </tr>
             ))}
@@ -149,6 +162,7 @@ export default function OrderDispatchDashboard() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const lastRequest = useRef(0)
+  const { user } = useAuth()
 
   // First call sends no filter: the server answers with this login's default selection.
   const load = useCallback(async (sel?: Options, opts?: Options) => {
@@ -187,6 +201,15 @@ export default function OrderDispatchDashboard() {
     load(next, options)
   }
 
+  // The stage page's Pending tab with this card's filters; undefined when the card has no page yet or the login can't open it.
+  const pendingLink = (step?: string, due?: "today" | "overdue") => {
+    if (!step || !(user?.role === "admin" || user?.assignedSteps?.some((s) => s === "all" || s === step))) return undefined
+    const qs = new URLSearchParams({ tab: "pending", ...(due && { due }) })
+    if (crms.length < options.crms.length) crms.forEach((c) => qs.append("crm", c))
+    if (locations.length < options.locations.length) locations.forEach((l) => qs.append("location", l))
+    return `/${step}?${qs}`
+  }
+
   if (!data && loading) return <MainLayout><LoadingSpinner /></MainLayout>
   if (!data) return <MainLayout><ErrorDisplay error={error || "Failed to load dashboard"} onRetry={() => load()} /></MainLayout>
 
@@ -208,7 +231,7 @@ export default function OrderDispatchDashboard() {
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <MultiSelect label="CRMs" options={options.crms} value={crms} onChange={(v) => change({ crms: v, locations })} />
+            {options.crms.length > 1 && <MultiSelect label="CRMs" options={options.crms} value={crms} onChange={(v) => change({ crms: v, locations })} />}
             <MultiSelect label="Locations" options={options.locations} value={locations} onChange={(v) => change({ crms, locations: v })} disabled={options.locations.length < 2} />
             <Button variant="outline" size="icon" className="h-9 w-9 shrink-0" aria-label="Refresh data" onClick={() => load({ crms, locations }, options)} disabled={loading}>
               <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin motion-reduce:animate-none" : ""}`} />
@@ -218,18 +241,17 @@ export default function OrderDispatchDashboard() {
 
         {error && <p role="alert" className="bg-card px-4 py-3 text-sm text-destructive">Could not refresh ({error}). These are the last loaded numbers.</p>}
 
-        <div className="grid grid-cols-1 gap-px sm:grid-cols-2 xl:grid-cols-4" aria-busy={loading}>
-          {STAGES.map((s) => (
-            <section key={s.key} className="bg-card p-4" aria-label={s.title}>
+        {/* Five cards: 2+2+1, then 3+2, then one row, so no row ends in an empty cell. */}
+        <div className="grid grid-cols-1 gap-px sm:grid-cols-6 2xl:grid-cols-5" aria-busy={loading}>
+          {STAGES.map((s, i) => (
+            <section key={s.key} className={`bg-card p-4 2xl:col-span-1 ${i < 3 ? "lg:col-span-2" : "lg:col-span-3"} ${i < 4 ? "sm:col-span-3" : "sm:col-span-6"}`} aria-label={s.title}>
               <div className="flex items-baseline justify-between gap-2">
                 <h2 className="text-sm font-semibold">{s.title}</h2>
-                <p className="whitespace-nowrap text-xs text-muted-foreground">
-                  Pending <span className="text-sm font-semibold tabular-nums text-foreground">{data.total[`${s.key}_pending`] ?? 0}</span>
-                </p>
+                <PendingCount count={data.total[`${s.key}_pending`] ?? 0} href={pendingLink(s.step)} />
               </div>
               <div className="my-3 grid grid-cols-2">
-                <TargetRing label="Today" counts={pair(data.total, s.key)} />
-                <TargetRing label="Overdue" counts={pair(data.total, `${s.key}_od`)} />
+                <TargetRing label="Today" counts={pair(data.total, s.key)} href={pendingLink(s.step, "today")} />
+                <TargetRing label="Overdue" counts={pair(data.total, `${s.key}_od`)} href={pendingLink(s.step, "overdue")} />
               </div>
               <p className="text-center text-xs text-muted-foreground">{s.note}</p>
             </section>
