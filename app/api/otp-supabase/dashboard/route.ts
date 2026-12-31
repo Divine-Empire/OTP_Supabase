@@ -4,12 +4,13 @@ import { requestAccess } from "@/lib/request-access"
 import { crmNames, crmScopeFor } from "@/lib/crm-scope"
 import { ORDER_LOCATIONS } from "@/lib/locations"
 
-// The CRM Dashboard cards from otp_dashboard_crm() (Database/114). Filters come as repeated
+// The CRM and Accounts Dashboard cards from otp_dashboard_crm() (Database/114). Filters come as repeated
 // ?crm= / ?location= params; "*" = all, absent = the caller's default. A CRM login with
 // role "user" is pinned to its own CRM; admin and HOD may pick any. Location is pinned to the login's own location (never from the browser).
 // "Is a CRM" follows job_role (otp_users, else the linked login), not role: an OTP admin whose
 // job_role is crm still lands on their own numbers. HOD / admin job_role = whole team by default.
-// Response: { total, byCrm } counts + the filters applied (null = all) + the dropdown options.
+// views = the dashboard parts this login gets: accountant (job_role) Accounts only, admin both, everyone else CRM.
+// Response: { total, byCrm } counts + the filters applied (null = all) + the dropdown options + views.
 async function dashboardRole(userId: string | null) {
   if (!userId) return { jobRole: null as string | null, isHod: false, fullName: null as string | null }
   const db = getSupabaseAdmin()
@@ -35,6 +36,8 @@ export async function GET(request: Request) {
     const role = await dashboardRole(access.userId)
     const ownCrm = role.jobRole === "crm" && !role.isHod ? await crmScopeFor(role.fullName) : null
 
+    const views = role.jobRole === "accountant" ? ["accounts"] : access.isAdmin || role.jobRole === "admin" ? ["crm", "accounts"] : ["crm"]
+
     const crmOptions = access.crmScoped ? access.crmNames : [...new Set(await crmNames())].sort()
     const locOptions = access.location ? [access.location] : ORDER_LOCATIONS.map((l) => l.label)
     const crms = access.crmScoped ? access.crmNames : pick("crm", ownCrm ? [ownCrm] : null, crmOptions)
@@ -42,7 +45,7 @@ export async function GET(request: Request) {
 
     const { data, error } = await getSupabaseAdmin().rpc("otp_dashboard_crm", { p_crms: crms, p_locations: locations })
     if (error) throw error
-    return NextResponse.json({ success: true, data, applied: { crms, locations }, options: { crms: crmOptions, locations: locOptions } })
+    return NextResponse.json({ success: true, data, views, applied: { crms, locations }, options: { crms: crmOptions, locations: locOptions } })
   } catch (err: any) {
     console.error("GET /api/otp-supabase/dashboard exception:", err)
     return NextResponse.json({ success: false, error: err.message }, { status: 500 })

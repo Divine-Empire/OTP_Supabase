@@ -16,7 +16,7 @@ import { filterByAccess } from "@/lib/access"
 import { useAuth } from "@/components/auth-provider"
 import { mapMakeInvoicePendingRowToUI, mapMakeInvoiceHistoryRowToUI } from "@/lib/otp-utils"
 import { MobileRecordCard } from "@/components/mobile-record-card"
-import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge } from "@/components/shared"
+import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge, StageFiltersDialog } from "@/components/shared"
 import { toast } from "sonner"
 import { EditInvoiceDialog } from "./edit-invoice-dialog"
 import { plannedActualFirst } from "@/lib/stage-columns"
@@ -24,7 +24,7 @@ import { plannedActualFirst } from "@/lib/stage-columns"
 // Column definitions for Pending tab
 const pendingColumns = plannedActualFirst([
   { key: "actions", label: "Actions", searchable: false },
-  { key: "timestamp", label: "Timestamp", searchable: true },
+  { key: "timestamp", label: "Order Received", searchable: true },
   { key: "orderNo", label: "Order No.", searchable: true },
   { key: "quotationNo", label: "Quotation No.", searchable: true },
   { key: "companyName", label: "Company Name", searchable: true },
@@ -83,7 +83,7 @@ const historyColumns = plannedActualFirst([
 // (same as order-acceptable, which this page's columns mirror) so are
 // always blank; Source Stage / Delivery Note are internal routing fields, not
 // requested for display. All hidden by default, still toggleable.
-const DEFAULT_HIDDEN_COLUMNS = new Set(["offerShow", "conveyedForRegistration", "sourceStage", "DeliveryNoteForInvoiceRequired"])
+const DEFAULT_HIDDEN_COLUMNS = new Set(["timestamp", "offerShow", "conveyedForRegistration", "sourceStage", "DeliveryNoteForInvoiceRequired"])
 
 export default function MakeInvoicePage() {
   const [orders, setOrders] = useState<any[]>([])
@@ -114,9 +114,8 @@ export default function MakeInvoicePage() {
     tabs,
     searchTerm,
     setSearchTerm,
-    crmNameFilter,
-    setCrmNameFilter,
     crmNameOptions,
+    stageFilters,
     activeChips,
     handleClearAllFilters,
     filteredPendingRows: filteredOrders,
@@ -137,6 +136,7 @@ export default function MakeInvoicePage() {
     historyColumns,
     currentUser,
     defaultHiddenColumns: DEFAULT_HIDDEN_COLUMNS,
+    stageKey: "make-invoice",
   })
   // History is fetched a page at a time by the hook; these keep the page's older names.
   // Edit Invoice (History > Actions) is for admins only.
@@ -560,23 +560,7 @@ export default function MakeInvoicePage() {
             placeholder="Search order no, company, contact, quotation..."
             className="min-w-[220px] flex-1"
           />
-          <div className="w-[180px]">
-            <Select value={crmNameFilter} onValueChange={setCrmNameFilter}>
-              <SelectTrigger className="h-9 text-xs border-input bg-card">
-                <SelectValue placeholder="All CRM Names" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all" className="text-xs">
-                  All CRM Names
-                </SelectItem>
-                {crmNameOptions.map((name) => (
-                  <SelectItem key={name} value={name} className="text-xs">
-                    {name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          <StageFiltersDialog filters={stageFilters} crmNames={crmNameOptions} results={currentTab === "history" ? historyTotal : filteredOrders.length} />
           {currentTab === "pending" && selectedWaveRows.length >= 2 && (
             <Button
               onClick={handleProcessSelected}

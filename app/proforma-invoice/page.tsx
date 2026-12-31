@@ -19,14 +19,14 @@ import {
 } from "@/lib/otp-utils"
 import { filterByAccess, crmNameOptionsFrom } from "@/lib/access"
 import { MobileRecordCard } from "@/components/mobile-record-card"
-import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge } from "@/components/shared"
+import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge, StageFiltersDialog, useStageFilters } from "@/components/shared"
 import { toast } from "sonner"
 import { plannedActualFirst } from "@/lib/stage-columns"
 
 // Column definitions for Pending tab
 const pendingColumns = plannedActualFirst([
   { key: "actions", label: "Actions", searchable: false },
-  { key: "timestamp", label: "Timestamp", searchable: true },
+  { key: "timestamp", label: "Order Received", searchable: true },
   { key: "orderNo", label: "Order No.", searchable: true },
   { key: "crmName", label: "CRM Name", searchable: true },
   { key: "quotationNo", label: "Quotation No.", searchable: true },
@@ -96,11 +96,10 @@ export default function ProformaInvoicePage() {
   const [isPaymentDialogOpen, setIsPaymentDialogOpen] = useState(false)
   const [itemListDialogOpen, setItemListDialogOpen] = useState(false)
   const [itemListDialogItems, setItemListDialogItems] = useState<any[]>([])
-  const [searchTerm, setSearchTerm] = useState(() => stageDeepLink().q)
-  const [crmNameFilter, setCrmNameFilter] = useState("all")
-  const [currentTab, setCurrentTab] = useState(() => stageDeepLink().tab || "pending")
+  const [searchTerm, setSearchTerm] = useState("")
+  const [currentTab, setCurrentTab] = useState("pending")
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const DEFAULT_HIDDEN_COLUMNS = new Set(["offerShow", "conveyedForRegistration"])
+  const DEFAULT_HIDDEN_COLUMNS = new Set(["timestamp", "offerShow", "conveyedForRegistration"])
   const [visiblePendingColumns, setVisiblePendingColumns] = useState<Record<string, boolean>>(
     pendingColumns.reduce((acc, col) => ({ ...acc, [col.key]: !DEFAULT_HIDDEN_COLUMNS.has(col.key) }), {})
   )
@@ -111,6 +110,8 @@ export default function ProformaInvoicePage() {
     historyColumns.reduce((acc, col) => ({ ...acc, [col.key]: !DEFAULT_HIDDEN_COLUMNS.has(col.key) }), {})
   )
   const { user: currentUser } = useAuth()
+  // Payment Against PI has no planned date, so its tab has no Today / Overdue filter.
+  const filters = useStageFilters(currentUser, currentTab === "history", undefined, currentTab !== "payment-against-pi")
 
   // History: one server page per request (search / CRM / access rules run in SQL).
   const history = useServerHistory({
@@ -120,7 +121,7 @@ export default function ProformaInvoicePage() {
     page: historyPage,
     pageSize: historyPageSize,
     search: searchTerm,
-    crmName: crmNameFilter,
+    crmName: filters.historyCrm,
   })
   const processedOrders = history.rows
   const processedTotal = history.total
@@ -166,6 +167,11 @@ export default function ProformaInvoicePage() {
   }
 
   useEffect(() => {
+    // Read here, not in useState: during an in-app navigation the first render still sees the previous page's URL.
+    const link = stageDeepLink()
+    setSearchTerm(link.q)
+    setCurrentTab(link.tab || "pending")
+    filters.set({ due: link.due, crms: link.crms, locations: link.locations })
     fetchOrders()
     fetchPaymentAgainstPiOrders()
   }, [])
@@ -176,13 +182,12 @@ export default function ProformaInvoicePage() {
   }
 
   // Any filter/search change can shrink the list under the current page.
-  useEffect(() => { setHistoryPage(1) }, [searchTerm, crmNameFilter])
+  useEffect(() => { setHistoryPage(1) }, [searchTerm, filters.historyCrm])
 
   // Role-based access: 'user' role only sees rows matching their assigned
   // CRM names and location (Settings > User Management) — see lib/access.ts.
   const filteredOrders = useMemo(() => {
-    let filtered = filterByAccess(orders, currentUser)
-    if (crmNameFilter !== "all") filtered = filtered.filter((order) => order.crmName === crmNameFilter)
+    let filtered = filterByAccess(orders, currentUser).filter(filters.matches)
     if (searchTerm) {
       filtered = filtered.filter((order) => {
         const searchableFields = pendingColumns
@@ -192,16 +197,15 @@ export default function ProformaInvoicePage() {
       })
     }
     return filtered
-  }, [orders, searchTerm, crmNameFilter, currentUser])
+  }, [orders, searchTerm, filters.matches, currentUser])
 
   const crmNameOptions = useMemo(
-    () => Array.from(new Set([...crmNameOptionsFrom(filterByAccess(orders, currentUser)), ...(history.facets.crmName || [])])).sort(),
-    [orders, currentUser, history.facets]
+    () => Array.from(new Set([...crmNameOptionsFrom(filterByAccess([...orders, ...paymentAgainstPiOrders], currentUser)), ...(history.facets.crmName || [])])).sort(),
+    [orders, paymentAgainstPiOrders, currentUser, history.facets]
   )
 
   const filteredPaymentAgainstPiOrders = useMemo(() => {
-    let filtered = filterByAccess(paymentAgainstPiOrders, currentUser)
-    if (crmNameFilter !== "all") filtered = filtered.filter((order) => order.crmName === crmNameFilter)
+    let filtered = filterByAccess(paymentAgainstPiOrders, currentUser).filter(filters.matchesPicks)
     if (searchTerm) {
       filtered = filtered.filter((order) => {
         const searchableFields = paymentAgainstPiColumns
@@ -211,7 +215,7 @@ export default function ProformaInvoicePage() {
       })
     }
     return filtered
-  }, [paymentAgainstPiOrders, searchTerm, crmNameFilter, currentUser])
+  }, [paymentAgainstPiOrders, searchTerm, filters.matchesPicks, currentUser])
 
   // Already filtered and paged by the server.
   const filteredProcessedOrders = processedOrders
@@ -465,7 +469,7 @@ export default function ProformaInvoicePage() {
       ? filteredPaymentAgainstPiOrders
       : historyPageRows
 
-  const activeChips = []
+  const activeChips = [...filters.chips]
   if (searchTerm) {
     activeChips.push({
       key: "search",
@@ -473,17 +477,10 @@ export default function ProformaInvoicePage() {
       onRemove: () => setSearchTerm(""),
     })
   }
-  if (crmNameFilter && crmNameFilter !== "all") {
-    activeChips.push({
-      key: "crm",
-      label: `CRM: ${crmNameFilter}`,
-      onRemove: () => setCrmNameFilter("all"),
-    })
-  }
 
   const handleClearAllFilters = () => {
     setSearchTerm("")
-    setCrmNameFilter("all")
+    filters.clear()
   }
 
   return (
@@ -514,23 +511,7 @@ export default function ProformaInvoicePage() {
             placeholder="Search order no, company, contact, quotation..."
             className="min-w-[220px] flex-1"
           />
-          <div className="w-[180px]">
-            <Select value={crmNameFilter} onValueChange={setCrmNameFilter}>
-              <SelectTrigger className="h-9 text-xs border-input bg-card">
-                <SelectValue placeholder="All CRM Names" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all" className="text-xs">
-                  All CRM Names
-                </SelectItem>
-                {crmNameOptions.map((name) => (
-                  <SelectItem key={name} value={name} className="text-xs">
-                    {name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          <StageFiltersDialog filters={filters} crmNames={crmNameOptions} results={currentTab === "history" ? processedTotal : currentData.length} />
           <Button
             onClick={fetchOrders}
             variant="outline"

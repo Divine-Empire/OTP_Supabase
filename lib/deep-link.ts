@@ -9,7 +9,7 @@ export function stageDeepLink(): { q: string; tab: string | null; due: Due; crms
   const due = sp.get("due")
   return {
     q: (sp.get("q") || "").slice(0, 100),
-    tab: tab === "pending" || tab === "history" || tab === "material-received" ? tab : null,
+    tab: tab === "pending" || tab === "history" || tab === "material-received" || tab === "payment-against-pi" ? tab : null,
     due: due === "today" || due === "overdue" ? due : "all",
     crms: sp.getAll("crm"),
     locations: sp.getAll("location"),

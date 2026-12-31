@@ -1114,7 +1114,7 @@ export default function SettingsPage() {
               <div className="space-y-2">
                 <Label>Dashboard Role</Label>
                 <p className="text-xs text-muted-foreground">
-                  Decides which numbers this user&apos;s dashboard shows. HOD sees the whole team and each member&apos;s breakup.
+                  Decides which numbers this user&apos;s dashboard shows. HOD sees the whole team and each member&apos;s breakdown.
                   Left empty, the linked login&apos;s role is used.
                 </p>
                 <Select

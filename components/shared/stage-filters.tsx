@@ -14,20 +14,18 @@ const DUE_LABELS: Record<Due, string> = { all: "All pending", today: "Today's pe
 interface Values { due: Due; crms: string[]; locations: string[]; historyCrm: string }
 
 // Filters of a stage page the dashboard cards link to. Pending tabs: due / CRMs / locations by the dashboard's
-// own rules ([] = all). History is server-paged and takes one CRM.
-export function useStageFilters(user: AccessUser | null | undefined, isHistory: boolean, overdueSince?: string) {
+// own rules ([] = all). History is server-paged and takes one CRM. hasDue = false: a pending tab without planned dates.
+export function useStageFilters(user: AccessUser | null | undefined, isHistory: boolean, overdueSince?: string, hasDue = true) {
   const [values, setValues] = useState<Values>({ due: "all", crms: [], locations: [], historyCrm: "all" })
   const { due, crms, locations, historyCrm } = values
   const set = useCallback((patch: Partial<Values>) => setValues((prev) => ({ ...prev, ...patch })), [])
-  const matches = useCallback(
-    (row: any) => matchesDue(row.plannedAt, due, overdueSince) && matchesPick(row.crmName, crms) && matchesPick(row.orderLocation, locations),
-    [due, crms, locations, overdueSince]
-  )
+  const matchesPicks = useCallback((row: any) => matchesPick(row.crmName, crms) && matchesPick(row.orderLocation, locations), [crms, locations])
+  const matches = useCallback((row: any) => matchesDue(row.plannedAt, due, overdueSince) && matchesPicks(row), [due, overdueSince, matchesPicks])
   const chips: { key: string; label: string; onRemove: () => void }[] = []
   if (isHistory) {
     if (historyCrm !== "all") chips.push({ key: "crm", label: `CRM: ${historyCrm}`, onRemove: () => set({ historyCrm: "all" }) })
   } else {
-    if (due !== "all") chips.push({ key: "due", label: DUE_LABELS[due], onRemove: () => set({ due: "all" }) })
+    if (hasDue && due !== "all") chips.push({ key: "due", label: DUE_LABELS[due], onRemove: () => set({ due: "all" }) })
     if (crms.length) chips.push({ key: "crm", label: `CRM: ${crms.join(", ")}`, onRemove: () => set({ crms: [] }) })
     if (locations.length) chips.push({ key: "location", label: `Location: ${locations.join(", ")}`, onRemove: () => set({ locations: [] }) })
   }
@@ -35,6 +33,8 @@ export function useStageFilters(user: AccessUser | null | undefined, isHistory: 
     ...values,
     set,
     matches,
+    matchesPicks,
+    hasDue,
     chips,
     clear: () => set(isHistory ? { historyCrm: "all" } : { due: "all", crms: [], locations: [] }),
     isHistory,
@@ -83,15 +83,17 @@ export function StageFiltersDialog({ filters: f, crmNames, results }: { filters:
           </div>
         ) : (
           <>
-            <div className="space-y-1.5">
-              <p className={label}>Pending type</p>
-              <Select value={f.due} onValueChange={(v) => f.set({ due: v as Due })}>
-                <SelectTrigger className="h-9 text-sm" aria-label="Pending type"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {Object.entries(DUE_LABELS).map(([value, text]) => <SelectItem key={value} value={value}>{text}</SelectItem>)}
-                </SelectContent>
-              </Select>
-            </div>
+            {f.hasDue && (
+              <div className="space-y-1.5">
+                <p className={label}>Pending type</p>
+                <Select value={f.due} onValueChange={(v) => f.set({ due: v as Due })}>
+                  <SelectTrigger className="h-9 text-sm" aria-label="Pending type"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {Object.entries(DUE_LABELS).map(([value, text]) => <SelectItem key={value} value={value}>{text}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
             {f.showCrm && pick(crmOptions, f.crms, "crms", "CRMs")}
             {pick(f.locationOptions, f.locations, "locations", "Locations")}
           </>

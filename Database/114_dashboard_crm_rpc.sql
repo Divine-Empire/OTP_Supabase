@@ -1,14 +1,16 @@
 -- =====================================================================
 -- 114_dashboard_crm_rpc.sql
 --
--- otp_dashboard_crm(p_crms, p_locations): the CRM Dashboard cards, as distinct-order counts for the
+-- otp_dashboard_crm(p_crms, p_locations): the CRM and Accounts Dashboard cards, as distinct-order counts for the
 -- IST calendar day. Returns { total: {...}, byCrm: { "<crm>": {...} } }; each map has key "orders"
--- (orders created today) and, per stage (accept, indent, recv, preinv, deliv):
+-- (orders created today) and, per stage (accept, indent, recv, preinv, deliv; accounts: inv, pi, dn):
 --   <stage>_target    planned today
 --   <stage>_done      finished today, except the overdue ones counted in _od_done
 --   <stage>_od_target overdue at the start of today: planned before today and not finished before today
 --   <stage>_od_done   those of them finished today
 --   <stage>_pending   every open row of the stage's page, due or not (rows, not orders: equals the page's own count)
+-- Accounts also has "pay_pending" / "pay_amount" (Pro-Forma Invoices still waiting for payment: count, sum) and
+-- "invoices" / "invoice_amount" (invoices made today: count, sum).
 -- No snapshot table: planned and finished timestamps rebuild the start-of-day backlog at any time.
 -- A missing key = 0. p_crms / p_locations: NULL = no filter; orders with no CRM / no location always count.
 -- Read-only; safe to re-run.
@@ -58,6 +60,16 @@ w AS (
          x.delivery_report_planned IS NOT NULL AND r.id IS NULL, x.delivery_report_planned >= '2026-12-01 00:00+05:30'
   FROM o JOIN public.otp_packaging_transport x ON x.order_id = o.id
   LEFT JOIN public.otp_delivery_report r ON r.packaging_transport_id = x.id
+  -- Accounts: one row per wave (inv, dn) or order (pi); Order Cancel clears the wave's planned dates
+  UNION ALL SELECT 'inv', o.id, x.id, o.crm, x.make_invoice_planned, m.created_at, m.id IS NULL, true
+  FROM o JOIN public.otp_pre_invoice_queue x ON x.order_id = o.id
+  LEFT JOIN public.otp_make_invoice m ON m.pre_invoice_queue_id = x.id WHERE x.make_invoice_planned IS NOT NULL
+  UNION ALL SELECT 'dn', o.id, x.id, o.crm, x.debit_note_planned, n.created_at, n.id IS NULL, true
+  FROM o JOIN public.otp_pre_invoice_queue x ON x.order_id = o.id
+  LEFT JOIN public.otp_debit_note_for_invoice n ON n.pre_invoice_queue_id = x.id WHERE x.debit_note_planned IS NOT NULL
+  UNION ALL SELECT 'pi', o.id, x.id, o.crm, x.proforma_invoice_planned, p.created_at, p.id IS NULL, true
+  FROM o JOIN public.otp_orders_acceptable x ON x.order_id = o.id
+  LEFT JOIN public.otp_proforma_invoice p ON p.order_id = o.id WHERE x.proforma_invoice_planned IS NOT NULL
 ),
 f AS (
   SELECT w.s, w.oid, w.crm,
@@ -74,7 +86,22 @@ ev AS (
   UNION ALL SELECT crm, s || '_od_done', oid FROM f WHERE overdue AND done_today
   UNION ALL SELECT crm, s || '_pending', rid FROM w WHERE is_open
 ),
-n AS (SELECT crm, k, count(DISTINCT oid) AS c FROM ev GROUP BY crm, k),
+-- a merged or shared invoice is saved on every wave with the same number and amount: count it once
+bills AS (
+  SELECT DISTINCT o.crm, m.invoice_number, m.total_bill_amount
+  FROM o JOIN public.otp_make_invoice m ON m.order_id = o.id, d
+  WHERE m.created_at >= d.a AND m.created_at < d.b
+),
+pay AS (
+  SELECT o.crm, p.pi_amount FROM o JOIN public.otp_proforma_invoice p ON p.order_id = o.id WHERE p.payment_against_pi IS NULL
+),
+n AS (
+  SELECT crm, k, count(DISTINCT oid)::numeric AS c FROM ev GROUP BY crm, k
+  UNION ALL SELECT crm, 'pay_pending', count(*) FROM pay GROUP BY crm
+  UNION ALL SELECT crm, 'pay_amount', COALESCE(round(sum(pi_amount)::numeric), 0) FROM pay GROUP BY crm
+  UNION ALL SELECT crm, 'invoices', count(DISTINCT invoice_number) FROM bills GROUP BY crm
+  UNION ALL SELECT crm, 'invoice_amount', COALESCE(round(sum(total_bill_amount)::numeric), 0) FROM bills GROUP BY crm
+),
 t AS (SELECT k, sum(c) AS c FROM n GROUP BY k)
 SELECT jsonb_build_object(
   'total', COALESCE((SELECT jsonb_object_agg(k, c) FROM t), '{}'::jsonb),

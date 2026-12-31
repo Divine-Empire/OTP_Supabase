@@ -64,7 +64,6 @@ const historyColumns = plannedActualFirst([
   { key: "releasedStockReasons", label: "Qty Released / Reason", searchable: true },
   { key: "remarks", label: "Remarks", searchable: true },
   { key: "createdBy", label: "Created By", searchable: true },
-  { key: "invoicedAt", label: "Invoiced At", searchable: true },
 ])
 
 // One row per physical unit for serialized items (see packing-list's
