@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { getSupabaseAdmin } from "@/lib/supabase"
+import { requestAccess, scopeLocation } from "@/lib/request-access"
 
 // Dashboard Delay Report — see Database/70_delay_report_stage_durations.sql
 // and 71_delay_report_drop_stages.sql for exactly what is counted. Orders whose last wave went through Packaging
@@ -29,7 +30,7 @@ export async function GET(request: Request) {
     const params = new URL(request.url).searchParams
     const to = params.get("to") || istToday()
     const from = params.get("from") || addDays(to, -6)
-    const location = params.get("location") || null
+    const location = scopeLocation(await requestAccess(request), params.get("location"))
 
     if (!DATE_RE.test(from) || !DATE_RE.test(to) || Number.isNaN(Date.parse(from)) || Number.isNaN(Date.parse(to))) {
       return NextResponse.json({ success: false, error: "from/to must be valid YYYY-MM-DD dates" }, { status: 400 })

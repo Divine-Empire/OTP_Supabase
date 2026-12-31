@@ -7,8 +7,6 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { useAuth } from "@/components/auth-provider"
-import { ALL_LOCATIONS } from "@/lib/locations"
 
 interface DelayRow {
   orderId: string
@@ -112,10 +110,6 @@ function buildDelayCsv(rows: DelayRow[]): string {
 }
 
 export function DelayReportCard() {
-  const { user } = useAuth()
-  const location =
-    user && user.role !== "admin" && user.location && user.location !== ALL_LOCATIONS ? user.location : ""
-
   const [from, setFrom] = useState(() => istDate(-6))
   const [to, setTo] = useState(() => istDate(0))
   const [data, setData] = useState<DelayReportData | null>(null)
@@ -130,9 +124,8 @@ export function DelayReportCard() {
     let cancelled = false
     setLoading(true)
     setError(null)
-    const query = new URLSearchParams({ from, to })
-    if (location) query.set("location", location)
-    fetch(`/api/otp-supabase/dashboard/delay-report?${query}`)
+    // The server limits the rows to the login's own location.
+    fetch(`/api/otp-supabase/dashboard/delay-report?${new URLSearchParams({ from, to })}`)
       .then((res) => res.json())
       .then((result) => {
         if (cancelled) return
@@ -144,7 +137,7 @@ export function DelayReportCard() {
     return () => {
       cancelled = true
     }
-  }, [from, to, location, rangeInvalid])
+  }, [from, to, rangeInvalid])
 
   // The order-number search narrows the table, the summary tiles and the export together.
   const rows = useMemo(() => {
@@ -174,13 +167,13 @@ export function DelayReportCard() {
   }
 
   return (
-    <Card className="flex flex-col">
-      <CardHeader>
+    <Card className="flex min-w-0 flex-col rounded-none border-0 shadow-none">
+      <CardHeader className="p-4">
         {/* Title | search | filters in one row. The outer two flex equally so the search sits in the
             middle whenever there is room; the filter group never wraps, so Export stays on the date row. */}
-        <div className="flex flex-col gap-3 md:flex-row md:items-center">
-          <CardTitle className="whitespace-nowrap md:flex-1">Delay Report</CardTitle>
-          <div className="relative md:w-72 md:shrink md:min-w-[11rem]">
+        <div className="flex flex-col gap-3 xl:flex-row xl:items-center">
+          <CardTitle className="whitespace-nowrap text-sm tracking-normal xl:flex-1">Delay Report</CardTitle>
+          <div className="relative xl:w-72 xl:min-w-[11rem]">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               type="search"
@@ -191,36 +184,36 @@ export function DelayReportCard() {
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
-          <div className="flex flex-wrap items-center gap-2 md:flex-1 md:flex-nowrap md:justify-end">
+          <div className="grid grid-cols-[auto_1fr_auto] items-center gap-2 sm:flex xl:flex-1 xl:justify-end">
             <Label htmlFor="delay-from" className="text-xs text-muted-foreground">From</Label>
-            <Input id="delay-from" type="date" className="h-8 w-36 shrink-0" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} />
+            <Input id="delay-from" type="date" className="col-span-2 h-8 sm:w-40 sm:shrink-0" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} />
             <Label htmlFor="delay-to" className="text-xs text-muted-foreground">To</Label>
-            <Input id="delay-to" type="date" className="h-8 w-36 shrink-0" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} />
+            <Input id="delay-to" type="date" className="h-8 min-w-0 sm:w-40 sm:shrink-0" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} />
             <Button variant="outline" size="sm" onClick={handleExport} disabled={loading || rows.length === 0} className="h-8 shrink-0 gap-2">
               <Download className="h-4 w-4" />
               Export
             </Button>
           </div>
         </div>
-        {rangeInvalid && <p className="pt-1 text-xs text-destructive md:text-right">Pick a valid date range.</p>}
+        {rangeInvalid && <p className="pt-1 text-xs text-destructive xl:text-right">Pick a valid date range.</p>}
       </CardHeader>
 
-      <CardContent className="flex-1 space-y-4">
-        <div className="grid grid-cols-3 gap-3">
-          <div className="rounded-lg border border-border bg-muted/40 p-3">
+      <CardContent className="flex-1 space-y-4 p-4 pt-0">
+        <div className="grid grid-cols-3 gap-2 sm:gap-3">
+          <div className="rounded-lg border border-border bg-muted/40 p-2 sm:p-3">
             <p className="text-xs text-muted-foreground">Orders</p>
-            <p className="text-xl font-bold text-foreground tabular-nums" data-testid="delay-orders">{summary ? num(summary.orders) : "-"}</p>
+            <p className="text-base font-bold sm:text-xl text-foreground tabular-nums" data-testid="delay-orders">{summary ? num(summary.orders) : "-"}</p>
           </div>
-          <div className="rounded-lg border border-border bg-muted/40 p-3">
-            <p className="text-xs text-muted-foreground">Total Summative Delay</p>
-            <p className="text-xl font-bold text-foreground tabular-nums" data-testid="delay-total" title={data ? `${num(data.summary.totalDelay)} minutes` : undefined}>
+          <div className="rounded-lg border border-border bg-muted/40 p-2 sm:p-3">
+            <p className="text-xs text-muted-foreground">Total delay</p>
+            <p className="text-base font-bold sm:text-xl text-foreground tabular-nums" data-testid="delay-total" title={summary ? `${num(summary.totalDelay)} minutes` : undefined}>
               {summary ? formatDelay(summary.totalDelay) : "-"}
             </p>
             <p className="text-[11px] text-muted-foreground">sum of every order&apos;s total</p>
           </div>
-          <div className="rounded-lg border border-border bg-muted/40 p-3">
-            <p className="text-xs text-muted-foreground">Average Delay</p>
-            <p className="text-xl font-bold text-primary tabular-nums" data-testid="delay-average" title={data ? `${num(data.summary.averageDelay)} minutes` : undefined}>
+          <div className="rounded-lg border border-border bg-muted/40 p-2 sm:p-3">
+            <p className="text-xs text-muted-foreground">Average delay</p>
+            <p className="text-base font-bold sm:text-xl text-primary tabular-nums" data-testid="delay-average" title={summary ? `${num(summary.averageDelay)} minutes` : undefined}>
               {summary ? formatDelay(summary.averageDelay) : "-"}
             </p>
             <p className="text-[11px] text-muted-foreground">per order</p>
@@ -236,16 +229,16 @@ export function DelayReportCard() {
         ) : (
           <div className={`rounded-lg border border-border ${loading ? "opacity-60" : ""}`}>
             <Table containerClassName="max-h-[32rem]" regionLabel="Delay report table">
-              <TableHeader className="sticky top-0 z-10 bg-muted/80">
+              <TableHeader className="sticky top-0 z-20 bg-muted">
                 <TableRow>
-                  <TableHead className="sticky left-0 z-20 h-auto min-w-[5rem] bg-muted/80 px-2 py-2 text-xs">Order No.</TableHead>
+                  <TableHead className="sticky left-0 z-20 h-auto min-w-[5rem] bg-muted px-2 py-2 text-xs">Order No.</TableHead>
                   <TableHead className="h-auto min-w-[8.5rem] whitespace-nowrap px-2 py-2 text-right text-xs">Order Acceptable</TableHead>
                   {STAGE_COLUMNS.map((col) => (
                     <TableHead key={col.key} className="h-auto min-w-[5.5rem] whitespace-normal px-2 py-2 text-right text-xs leading-tight">
                       {col.label}
                     </TableHead>
                   ))}
-                  <TableHead className="sticky right-0 z-20 h-auto min-w-[6.5rem] whitespace-nowrap border-l border-border bg-muted/90 px-2 py-2 text-right text-xs font-bold text-foreground">
+                  <TableHead className="sticky right-0 z-20 h-auto min-w-[6.5rem] whitespace-nowrap border-l border-border bg-muted px-2 py-2 text-right text-xs font-bold text-foreground">
                     Total Delay
                   </TableHead>
                 </TableRow>
@@ -269,7 +262,7 @@ export function DelayReportCard() {
                         )}
                       </TableCell>
                     ))}
-                    <TableCell className="sticky right-0 z-10 whitespace-nowrap border-l border-border bg-muted/30 px-2 py-2 text-right text-sm font-semibold tabular-nums">
+                    <TableCell className="sticky right-0 z-10 whitespace-nowrap border-l border-border bg-card px-2 py-2 text-right text-sm font-semibold tabular-nums">
                       <Delay value={row.totalDelay} />
                     </TableCell>
                   </TableRow>

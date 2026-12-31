@@ -1,47 +1,141 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DelayReportCard } from "@/components/dashboard/delay-report-card"
 import { ErrorDisplay } from "@/components/dashboard/error-display"
 import { LoadingSpinner } from "@/components/dashboard/loading-spinner"
-import { MetricCard, type MetricTone } from "@/components/dashboard/metrics-cards"
 import { MultiSelect } from "@/components/dashboard/multi-select"
 import { MainLayout } from "@/components/layout/main-layout"
 
-// `stage` = key prefix of otp_dashboard_crm: today's x/y on the left, pending overdue x/y on the right.
+// `key` = key prefix of otp_dashboard_crm (Database/114).
 type Counts = Record<string, number>
-const CARDS: { title: string; subtitle: string; tone: MetricTone; stage?: string }[] = [
-  { title: "Today's Orders", subtitle: "Orders created today", tone: "brand" },
-  { title: "Order Acceptable", subtitle: "Accepted / planned", tone: "info", stage: "accept" },
-  { title: "Indent Generation", subtitle: "Indents raised or rejected / planned", tone: "warning", stage: "indent" },
-  { title: "Material Receiving", subtitle: "Received / planned", tone: "lime", stage: "recv" },
-  { title: "Orders Delivered", subtitle: "Delivery reports filed / planned", tone: "success", stage: "deliv" },
+type Pair = readonly [done: number, target: number]
+const STAGES = [
+  { key: "accept", title: "Order Acceptable", note: "Orders accepted out of planned" },
+  { key: "indent", title: "Indent Generation", note: "Indents raised or rejected" },
+  { key: "recv", title: "Material Receiving", note: "Orders received out of planned" },
+  { key: "deliv", title: "Orders Delivered", note: "Reports filed (overdue since 1 Dec)" },
 ]
-const pair = (m: Counts, key: string) => [m[`${key}_done`] ?? 0, m[`${key}_target`] ?? 0] as const
+const pair = (m: Counts, key: string): Pair => [m[`${key}_done`] ?? 0, m[`${key}_target`] ?? 0]
 
-// Progress ring; full at done >= target.
-function Ring({ done, target }: { done: number; target: number }) {
-  const r = 16, c = 2 * Math.PI * r, p = target > 0 ? Math.min(done / target, 1) : done > 0 ? 1 : 0
+// Same colours as the Lead-To-Order dashboard: share of the target that is done.
+const TONES = {
+  green: { text: "text-emerald-700", stroke: "stroke-emerald-500" },
+  amber: { text: "text-warning-foreground", stroke: "stroke-warning" },
+  red: { text: "text-destructive", stroke: "stroke-destructive" },
+  none: { text: "text-muted-foreground", stroke: "" },
+}
+// done can pass the target (work finished ahead of its day): the ring stays full
+const shareOf = ([done, target]: Pair) => (target ? Math.min(done / target, 1) : done ? 1 : 0)
+const toneOf = (p: Pair) => {
+  if (!p[0] && !p[1]) return TONES.none
+  const share = shareOf(p)
+  return share >= 0.8 ? TONES.green : share >= 0.4 ? TONES.amber : TONES.red
+}
+
+const RADIUS = 35
+const CIRCUMFERENCE = 2 * Math.PI * RADIUS
+
+function TargetRing({ label, counts }: { label: string; counts: Pair }) {
+  const text = counts.join("/")
+  const share = shareOf(counts)
+  const tone = toneOf(counts)
   return (
-    <svg viewBox="0 0 40 40" className="h-10 w-10 shrink-0 -rotate-90" aria-hidden="true">
-      <circle cx="20" cy="20" r={r} fill="none" strokeWidth="4" className="stroke-muted" />
-      <circle cx="20" cy="20" r={r} fill="none" strokeWidth="4" strokeLinecap="round" className="stroke-current" strokeDasharray={c} strokeDashoffset={c * (1 - p)} />
-    </svg>
+    <div className="flex flex-col items-center gap-1">
+      <div className="relative h-24 w-24">
+        <svg viewBox="0 0 80 80" className="h-full w-full -rotate-90" aria-hidden="true">
+          <circle cx="40" cy="40" r={RADIUS} fill="none" strokeWidth="6" className="stroke-secondary" />
+          {share > 0 && (
+            <circle cx="40" cy="40" r={RADIUS} fill="none" strokeWidth="6" strokeLinecap="round" strokeDasharray={`${share * CIRCUMFERENCE} ${CIRCUMFERENCE}`} className={tone.stroke} />
+          )}
+        </svg>
+        <span
+          role="img"
+          aria-label={`${label}: ${counts[0]} done out of ${counts[1]}`}
+          className={`absolute inset-0 flex items-center justify-center font-bold tabular-nums ${text.length > 6 ? "text-sm" : "text-lg"} ${tone.text}`}
+        >
+          {text}
+        </span>
+      </div>
+      <p className="text-xs font-medium">{label}</p>
+    </div>
   )
 }
 
-// Spans, not divs: this renders inside MetricCard's <p>.
-function Half({ label, counts: [x, y], className }: { label: string; counts: readonly [number, number]; className: string }) {
+function PairText({ counts }: { counts: Pair }) {
+  return <span className={`font-medium tabular-nums ${toneOf(counts).text}`}>{counts.join("/")}</span>
+}
+
+// One row per CRM; phones and tablets get one block per CRM instead of a table that scrolls sideways.
+function CrmBreakup({ byCrm }: { byCrm: Record<string, Counts> }) {
+  const rows = Object.entries(byCrm)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([crm, m]) => ({ crm: crm || "No CRM", m }))
+  const edge = "border-l border-l-border"
+  const head = "border-b border-b-border font-medium text-muted-foreground"
   return (
-    <span className={`flex items-center gap-2 ${className}`}>
-      <Ring done={x} target={y} />
-      <span>
-        <span className="block text-xs font-medium leading-4 text-muted-foreground">{label}</span>
-        <span className="block text-xl leading-6 text-foreground">{x}/{y}</span>
-      </span>
-    </span>
+    <section className="min-w-0 bg-card p-4" aria-labelledby="crm-breakup">
+      <h2 id="crm-breakup" className="mb-3 text-sm font-semibold">CRM breakup</h2>
+      <div className="divide-y divide-border xl:hidden">
+        {rows.map(({ crm, m }) => (
+          <div key={crm} className="py-3 first:pt-0 last:pb-0">
+            <div className="mb-1 flex items-baseline justify-between gap-2">
+              <h3 className="text-sm font-medium">{crm}</h3>
+              <span className="text-xs text-muted-foreground">Orders today: {m.orders ?? 0}</span>
+            </div>
+            <table className="w-full table-fixed text-right text-sm">
+              <thead className="text-xs text-muted-foreground">
+                <tr>
+                  <td className="w-1/2" />
+                  <th scope="col" className="font-normal">Today</th>
+                  <th scope="col" className="font-normal">Overdue</th>
+                </tr>
+              </thead>
+              <tbody>
+                {STAGES.map((s) => (
+                  <tr key={s.key}>
+                    <th scope="row" className="py-1 text-left font-normal text-muted-foreground">{s.title}</th>
+                    <td><PairText counts={pair(m, s.key)} /></td>
+                    <td><PairText counts={pair(m, `${s.key}_od`)} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ))}
+      </div>
+      <div className="hidden overflow-x-auto xl:block" role="region" aria-label="CRM breakup table" tabIndex={0}>
+        <table className="w-full whitespace-nowrap text-sm">
+          <thead>
+            <tr>
+              <th scope="col" rowSpan={2} className={`py-2 pr-3 text-left align-bottom ${head}`}>CRM</th>
+              <th scope="col" rowSpan={2} className={`px-3 py-2 text-center align-bottom ${head}`}>Today&apos;s orders</th>
+              {STAGES.map((s) => <th key={s.key} scope="colgroup" colSpan={2} className={`px-3 pt-2 text-center font-semibold ${edge}`}>{s.title}</th>)}
+            </tr>
+            <tr className="text-xs">
+              {STAGES.flatMap((s) => [
+                <th key={s.key} scope="col" className={`px-3 py-1.5 text-center ${head} ${edge}`}>Today</th>,
+                <th key={`${s.key}_od`} scope="col" className={`px-3 py-1.5 text-center ${head}`}>Overdue</th>,
+              ])}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {rows.map(({ crm, m }) => (
+              <tr key={crm} className="hover:bg-secondary/60">
+                <th scope="row" className="py-2.5 pr-3 text-left font-medium">{crm}</th>
+                <td className="px-3 text-center tabular-nums">{m.orders ?? 0}</td>
+                {STAGES.flatMap((s) => [
+                  <td key={s.key} className={`px-3 text-center ${edge}`}><PairText counts={pair(m, s.key)} /></td>,
+                  <td key={`${s.key}_od`} className="px-3 text-center"><PairText counts={pair(m, `${s.key}_od`)} /></td>,
+                ])}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
   )
 }
 
@@ -54,9 +148,12 @@ export default function OrderDispatchDashboard() {
   const [locations, setLocations] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const lastRequest = useRef(0)
 
   // First call sends no filter: the server answers with this login's default selection.
-  const load = useCallback(async (sel?: { crms: string[]; locations: string[] }, opts?: Options) => {
+  const load = useCallback(async (sel?: Options, opts?: Options) => {
+    // Only the latest request may write: quick filter changes can answer out of order.
+    const id = ++lastRequest.current
     setLoading(true)
     setError(null)
     try {
@@ -69,21 +166,22 @@ export default function OrderDispatchDashboard() {
       }
       const res = await fetch(`/api/otp-supabase/dashboard?${qs}`)
       const json = await res.json()
+      if (id !== lastRequest.current) return
       if (!json.success) throw new Error(json.error || "Failed to load dashboard")
       setData(json.data)
       setOptions(json.options)
       setCrms(json.applied.crms ?? json.options.crms)
       setLocations(json.applied.locations ?? json.options.locations)
     } catch (e: any) {
-      setError(e.message || "Failed to load dashboard")
+      if (id === lastRequest.current) setError(e.message || "Failed to load dashboard")
     } finally {
-      setLoading(false)
+      if (id === lastRequest.current) setLoading(false)
     }
   }, [])
 
   useEffect(() => { load() }, [load])
 
-  const change = (next: { crms: string[]; locations: string[] }) => {
+  const change = (next: Options) => {
     setCrms(next.crms)
     setLocations(next.locations)
     load(next, options)
@@ -93,54 +191,54 @@ export default function OrderDispatchDashboard() {
   if (!data) return <MainLayout><ErrorDisplay error={error || "Failed to load dashboard"} onRetry={() => load()} /></MainLayout>
 
   return (
-    <MainLayout>
-      <div className="bg-background">
-        <div className="max-w-7xl mx-auto space-y-6">
-          <div className="flex flex-wrap items-center gap-2">
+    <MainLayout flush>
+      {/* One surface: the 1px gaps over the border colour draw the dividers, as on the Lead-To-Order dashboard. */}
+      <div className="grid grid-cols-1 gap-px border-b border-border bg-border">
+        <div className="flex flex-col gap-3 bg-card p-4 lg:flex-row lg:items-center lg:justify-between">
+          <div>
+            <p className="flex items-baseline gap-2 text-sm">
+              <span className="text-2xl font-bold leading-7 tabular-nums">{data.total.orders ?? 0}</span>
+              orders created today
+            </p>
+            <p className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+              Done:
+              <span><span className="text-emerald-500" aria-hidden="true">●</span> 80% or more</span>
+              <span><span className="text-warning" aria-hidden="true">●</span> 40–79%</span>
+              <span><span className="text-destructive" aria-hidden="true">●</span> below 40%</span>
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
             <MultiSelect label="CRMs" options={options.crms} value={crms} onChange={(v) => change({ crms: v, locations })} />
             <MultiSelect label="Locations" options={options.locations} value={locations} onChange={(v) => change({ crms, locations: v })} disabled={options.locations.length < 2} />
-            <Button variant="outline" size="icon" className="h-9 w-9" aria-label="Refresh data" onClick={() => load({ crms, locations }, options)} disabled={loading}>
-              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+            <Button variant="outline" size="icon" className="h-9 w-9 shrink-0" aria-label="Refresh data" onClick={() => load({ crms, locations }, options)} disabled={loading}>
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin motion-reduce:animate-none" : ""}`} />
             </Button>
-            {error && <span className="text-sm text-destructive">{error}</span>}
           </div>
-
-          <div className={`grid gap-4 sm:grid-cols-2 lg:grid-cols-3 transition-opacity ${loading ? "opacity-60" : ""}`}>
-            {CARDS.map(({ stage, ...c }) => (
-              <MetricCard key={c.title} {...c} value={stage ? (
-                <span className="grid grid-cols-2 divide-x divide-border">
-                  <Half label="Today" counts={pair(data.total, stage)} className="text-primary" />
-                  <Half label="Overdue" counts={pair(data.total, `${stage}_od`)} className="pl-3 text-destructive" />
-                </span>
-              ) : data.total.orders ?? 0} />
-            ))}
-          </div>
-
-          {Object.keys(data.byCrm).length > 1 && (
-            <div className={`overflow-x-auto rounded-lg border border-border bg-card transition-opacity ${loading ? "opacity-60" : ""}`}>
-              <table className="w-full text-sm tabular-nums">
-                <thead className="text-left text-muted-foreground">
-                  <tr><th className="p-3 font-medium">CRM</th>{CARDS.map((c) => <th key={c.title} className="p-3 font-medium">{c.title}</th>)}</tr>
-                </thead>
-                <tbody>
-                  {Object.entries(data.byCrm).sort(([a], [b]) => a.localeCompare(b)).map(([crm, m]) => (
-                    <tr key={crm} className="border-t border-border">
-                      <td className="p-3 font-medium">{crm || "No CRM"}</td>
-                      {CARDS.map(({ title, stage }) => (
-                        <td key={title} className="p-3">
-                          {stage ? pair(m, stage).join("/") : m.orders ?? 0}
-                          {stage && <span className="block text-xs text-muted-foreground">Overdue {pair(m, `${stage}_od`).join("/")}</span>}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          <DelayReportCard />
         </div>
+
+        {error && <p role="alert" className="bg-card px-4 py-3 text-sm text-destructive">Could not refresh ({error}). These are the last loaded numbers.</p>}
+
+        <div className="grid grid-cols-1 gap-px sm:grid-cols-2 xl:grid-cols-4" aria-busy={loading}>
+          {STAGES.map((s) => (
+            <section key={s.key} className="bg-card p-4" aria-label={s.title}>
+              <div className="flex items-baseline justify-between gap-2">
+                <h2 className="text-sm font-semibold">{s.title}</h2>
+                <p className="whitespace-nowrap text-xs text-muted-foreground">
+                  Pending <span className="text-sm font-semibold tabular-nums text-foreground">{data.total[`${s.key}_pending`] ?? 0}</span>
+                </p>
+              </div>
+              <div className="my-3 grid grid-cols-2">
+                <TargetRing label="Today" counts={pair(data.total, s.key)} />
+                <TargetRing label="Overdue" counts={pair(data.total, `${s.key}_od`)} />
+              </div>
+              <p className="text-center text-xs text-muted-foreground">{s.note}</p>
+            </section>
+          ))}
+        </div>
+
+        {Object.keys(data.byCrm).length > 1 && <CrmBreakup byCrm={data.byCrm} />}
+
+        <DelayReportCard />
       </div>
     </MainLayout>
   )

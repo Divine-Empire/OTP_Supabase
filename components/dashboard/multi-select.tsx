@@ -21,7 +21,7 @@ export function MultiSelect({ label, options, value, onChange, disabled }: {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button variant="outline" size="sm" className="h-9 min-w-44 justify-between gap-2" disabled={disabled}>
+        <Button variant="outline" size="sm" className="h-9 min-w-0 flex-1 justify-between gap-2 sm:w-44 sm:flex-none" disabled={disabled}>
           <span className="truncate">{all ? `All ${label}` : value.length === 1 ? value[0] : `${value.length} ${label}`}</span>
           <ChevronDown className="h-4 w-4 shrink-0 opacity-60" />
         </Button>
