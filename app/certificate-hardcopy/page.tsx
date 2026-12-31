@@ -5,22 +5,20 @@ import { MainLayout } from "@/components/layout/main-layout"
 import { Button } from "@/components/ui/button"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { RefreshCw, Eye, Filter } from "lucide-react"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { RefreshCw, Eye } from "lucide-react"
 import { HardcopyCertificateDialog } from "./hardcopy-certificate-dialog"
 import { useStageList } from "@/hooks/use-stage-list"
 import { useAuth } from "@/components/auth-provider"
 import { mapCertiHardcopyRowToUI } from "@/lib/otp-utils"
 import { invalidateSidebarPendingCounts } from "@/components/layout/sidebar"
 import { MobileRecordCard } from "@/components/mobile-record-card"
-import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge } from "@/components/shared"
+import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge, StageFiltersDialog } from "@/components/shared"
 import { plannedActualFirst } from "@/lib/stage-columns"
 
 // Column definitions for Pending tab
 const pendingColumns = plannedActualFirst([
   { key: "actions", label: "Actions", searchable: false },
-  { key: "timestamp", label: "Timestamp", searchable: true },
+  { key: "timestamp", label: "Order Received", searchable: true },
   { key: "orderNo", label: "Order No.", searchable: true },
   { key: "quotationNo", label: "Quotation No.", searchable: true },
   { key: "companyName", label: "Company Name", searchable: true },
@@ -46,7 +44,7 @@ const historyColumns = plannedActualFirst([
   { key: "actual", label: "Actual", searchable: true },
 ])
 
-const DEFAULT_HIDDEN_COLUMNS = new Set(["contactPersonName", "contactNumber", "quotationNo"])
+const DEFAULT_HIDDEN_COLUMNS = new Set(["timestamp", "contactPersonName", "contactNumber", "quotationNo"])
 
 export default function CertificateHardcopyPage() {
   const [orders, setOrders] = useState<any[]>([])
@@ -62,9 +60,8 @@ export default function CertificateHardcopyPage() {
     tabs,
     searchTerm,
     setSearchTerm,
-    crmNameFilter,
-    setCrmNameFilter,
     crmNameOptions,
+    stageFilters,
     activeChips,
     handleClearAllFilters,
     historyPage,
@@ -74,6 +71,7 @@ export default function CertificateHardcopyPage() {
     columnPanel,
     activeColumns,
     activeRows,
+    filteredPendingRows,
     historyTotal,
     historyTotalPages,
     history,
@@ -84,6 +82,7 @@ export default function CertificateHardcopyPage() {
     historyColumns,
     currentUser,
     defaultHiddenColumns: DEFAULT_HIDDEN_COLUMNS,
+    stageKey: "certificate-hardcopy",
   })
   const processedOrders = history.rows
   const processedLoading = history.loading
@@ -182,8 +181,6 @@ export default function CertificateHardcopyPage() {
     )
   }
 
-  const activeFilterCount = crmNameFilter && crmNameFilter !== "all" ? 1 : 0
-
   if (error) {
     return (
       <MainLayout>
@@ -212,37 +209,7 @@ export default function CertificateHardcopyPage() {
             placeholder="Search order no, company, invoice, certificate, address..."
             className="min-w-[220px] flex-1"
           />
-          <Popover>
-            <PopoverTrigger asChild>
-              <Button variant="outline" size="sm" className="h-9 gap-1.5 text-xs font-medium border-input bg-card hover:bg-accent">
-                <Filter className="h-3.5 w-3.5" />
-                <span>Filters</span>
-                {activeFilterCount > 0 && (
-                  <span className="rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground">{activeFilterCount}</span>
-                )}
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-64 space-y-3">
-              <div className="space-y-1.5">
-                <p className="text-xs font-medium text-muted-foreground">CRM Name</p>
-                <Select value={crmNameFilter} onValueChange={setCrmNameFilter}>
-                  <SelectTrigger className="h-9 text-xs border-input bg-card">
-                    <SelectValue placeholder="All CRM Names" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all" className="text-xs">
-                      All CRM Names
-                    </SelectItem>
-                    {crmNameOptions.map((o) => (
-                      <SelectItem key={o} value={o} className="text-xs">
-                        {o}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </PopoverContent>
-          </Popover>
+          <StageFiltersDialog filters={stageFilters} crmNames={crmNameOptions} results={currentTab === "history" ? historyTotal : filteredPendingRows.length} />
           <Button
             onClick={handleRefresh}
             variant="outline"

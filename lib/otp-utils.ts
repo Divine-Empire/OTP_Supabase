@@ -387,6 +387,10 @@ export function mapCheckInventoryRowToUI(row: any): any {
   const inventory = row.inventory || null // Stage 2 outcome, only on history rows
   const scanType: "new" | "repeat" | "updated" = row.scanType || "new"
 
+  // When this pending wave is due, as on the dashboard (Database/114): a partial order from the day its shortage came
+  // back; an updated one has no date, nothing records when its quotation changed.
+  const plannedAt = scanType === "new" ? acceptance?.check_inventory_planned : scanType === "repeat" ? row.dueSince : null
+
   // "repeat"/"updated" pending rows compare against a specific item subset
   // (the outstanding shortage ledger, or just the quotation-drift delta),
   // not the order's full item list — everything else on the order was
@@ -459,7 +463,8 @@ export function mapCheckInventoryRowToUI(row: any): any {
     materialReceivedLeadTime: inventory?.material_received_lead_time ?? "",
     createdBy: inventory?.created_by || "",
     processedDate: inventory?.actual_date,
-    planned: formatDateTime(acceptance?.check_inventory_planned),
+    plannedAt,
+    planned: formatDateTime(plannedAt),
     actual: inventory ? formatDateTime(inventory.created_at) : "",
 
     // Auto-derived, not user-selected — lets the person running Packing
@@ -805,7 +810,7 @@ export function mapCalibrationPendingRowToUI(row: any): any {
     orderId: order.id || row.order_id,
     orderNo: order.order_no || "",
     quotationNo: order.quotation_number || "",
-    timestamp: formatDateTime(row.created_at),
+    timestamp: formatDateTime(order.created_at),
     companyName: order.company_name || "",
     crmName: order.crm_name || "",
     orderLocation: order.order_location || "",
@@ -817,6 +822,7 @@ export function mapCalibrationPendingRowToUI(row: any): any {
     invoiceCopyUrl: row.invoice_upload_url || "",
     calibrationType: row.queue?.calibration_type || "",
     ...mapHardcopyRequestToUI(row.queue),
+    plannedAt: row.calibration_planned,
     planned: formatDateTime(row.calibration_planned),
     items: (row.items || []).map((it: any) => ({ name: it.item_name, qty: it.qty, itemCode: it.item_code })),
     rawItems: row.items || [],
@@ -837,7 +843,7 @@ export function mapCalibrationHistoryRowToUI(row: any): any {
     orderId: order.id || row.order_id,
     orderNo: order.order_no || "",
     quotationNo: order.quotation_number || "",
-    timestamp: formatDateTime(row.created_at),
+    timestamp: formatDateTime(order.created_at),
     companyName: order.company_name || "",
     crmName: order.crm_name || "",
     orderLocation: order.order_location || "",
@@ -888,7 +894,7 @@ export function mapCertiHardcopyRowToUI(row: any): any {
     orderId: order.id || row.order_id,
     orderNo: order.order_no || "",
     quotationNo: order.quotation_number || "",
-    timestamp: formatDateTime(row.created_at),
+    timestamp: formatDateTime(order.created_at),
     companyName: order.company_name || "",
     crmName: order.crm_name || "",
     orderLocation: order.order_location || "",
@@ -901,6 +907,7 @@ export function mapCertiHardcopyRowToUI(row: any): any {
     ...mapHardcopyRequestToUI(makeInvoice.queue),
     certificateNumber: row.certificate_number || "",
     certificateUploadUrl: row.certificate_upload_url || "",
+    plannedAt: row.hardcopy_planned,
     planned: formatDateTime(row.hardcopy_planned),
     actual: formatDateTime(row.hardcopy_created_at),
     hardcopyPdfUrl: row.hardcopy_pdf_url || "",
@@ -973,7 +980,7 @@ export function mapPackagingTransportPendingRowToUI(row: any): any {
     orderId: order.id || row.order_id,
     orderNo: order.order_no || "",
     quotationNo: order.quotation_number || "",
-    timestamp: formatDateTime(isDraft ? makeInvoice.created_at || row.queue?.invoiced_at : row.created_at),
+    timestamp: formatDateTime(order.created_at),
     companyName: order.company_name || "",
     crmName: order.crm_name || "",
     orderLocation: order.order_location || "",
@@ -1014,6 +1021,7 @@ export function mapPackagingTransportPendingRowToUI(row: any): any {
     draftHamaliCharge: isDraft && row.hamali_charge != null ? String(row.hamali_charge) : "",
     draftParkingCharge: isDraft && row.parking_charge != null ? String(row.parking_charge) : "",
     draftBiltyUploadUrls: isDraft ? row.bilty_upload_urls || [] : [],
+    plannedAt: makeInvoice.packaging_transport_planned,
     planned: formatDateTime(makeInvoice.packaging_transport_planned),
     items: (items || []).map((it: any) => ({ name: it.item_name, qty: it.qty, itemCode: it.item_code })),
     rawItems: items || [],
@@ -1035,7 +1043,7 @@ export function mapPackagingTransportHistoryRowToUI(row: any): any {
     orderId: order.id || row.order_id,
     orderNo: order.order_no || "",
     quotationNo: order.quotation_number || "",
-    timestamp: formatDateTime(row.created_at),
+    timestamp: formatDateTime(order.created_at),
     companyName: order.company_name || "",
     crmName: order.crm_name || "",
     orderLocation: order.order_location || "",

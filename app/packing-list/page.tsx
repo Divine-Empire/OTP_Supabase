@@ -18,8 +18,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu"
-import { Trash2, RefreshCw, Eye, ScanLine, ArrowLeftRight, Bell, Filter, SlidersHorizontal, Loader2 } from "lucide-react"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Trash2, RefreshCw, Eye, ScanLine, ArrowLeftRight, Bell, SlidersHorizontal, Loader2 } from "lucide-react"
 import { useServerHistory } from "@/hooks/use-server-history"
 import { stageDeepLink } from "@/lib/deep-link"
 import { useAuth } from "@/components/auth-provider"
@@ -29,7 +28,7 @@ import { QrScanner, parseItemQr } from "@/components/qr-scanner"
 import { toast } from "@/components/ui/use-toast"
 import { MobileRecordCard } from "@/components/mobile-record-card"
 import { ScannedItemListPdfButton } from "./scanned_item_list_pdf"
-import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable } from "@/components/shared"
+import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StageFiltersDialog, useStageFilters } from "@/components/shared"
 import { plannedActualFirst } from "@/lib/stage-columns"
 
 // One row per distinct item (grouped by itemMatchKey), not per QR scan.
@@ -218,7 +217,7 @@ const baseColumns = [
   { key: "holdBy", label: "Hold/Unhold By", searchable: true },
   { key: "holdAt", label: "Hold/Unhold At", searchable: false },
   { key: "status", label: "Status", searchable: true },
-  { key: "timestamp", label: "Timestamp", searchable: true },
+  { key: "timestamp", label: "Order Received", searchable: true },
   { key: "orderNo", label: "Order No.", searchable: true },
   { key: "crmName", label: "CRM Name", searchable: true },
   { key: "quotationNo", label: "Quotation No.", searchable: true },
@@ -417,12 +416,9 @@ export default function CheckInventoryPage() {
         .map((it) => ({ itemCode: it.item_code, itemName: it.item_name, qty: Number(it.scanned_qty) })),
     [packedDialogOrder]
   )
-  const [searchTerm, setSearchTerm] = useState(() => stageDeepLink().q)
-  // "new" | "partial" | "updated" (the pending kinds) | "history". Old ?tab=pending links open New.
-  const [currentTab, setCurrentTab] = useState<string>(() => {
-    const t = stageDeepLink().tab
-    return t === "history" ? "history" : "new"
-  })
+  const [searchTerm, setSearchTerm] = useState("")
+  // "all" | "new" | "partial" | "updated" | "hold" (pending) | "history". ?tab=pending links (dashboard, search) open All.
+  const [currentTab, setCurrentTab] = useState("new")
   // Phones: the toolbar (search / filters / edits / refresh / columns) can be folded away for more room.
   const [controlsOpen, setControlsOpen] = useState(false)
   const [selectedColumn] = useState("all")
@@ -441,7 +437,6 @@ export default function CheckInventoryPage() {
   const [notifications, setNotifications] = useState<any[]>([])
   const [unreadCount, setUnreadCount] = useState(0)
   const [openNotification, setOpenNotification] = useState<any>(null)
-  const [crmNameFilter, setCrmNameFilter] = useState<string>("all")
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [visiblePendingColumns, setVisiblePendingColumns] = useState<Record<string, boolean>>(
     pendingColumns.reduce((acc, col) => ({ ...acc, [col.key]: DEFAULT_VISIBLE_COLUMNS.has(col.key) }), {})
@@ -451,6 +446,16 @@ export default function CheckInventoryPage() {
   )
 
   const { user: currentUser } = useAuth()
+  const stageFilters = useStageFilters(currentUser, currentTab === "history")
+  const { matches, historyCrm } = stageFilters
+  useEffect(() => {
+    // Read here, not in useState: during an in-app navigation the first render still sees the previous page's URL.
+    const link = stageDeepLink()
+    setSearchTerm(link.q)
+    if (link.tab) setCurrentTab(link.tab === "history" ? "history" : "all")
+    stageFilters.set({ due: link.due, crms: link.crms, locations: link.locations })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // Restore this user's saved column choice (per tab) and the toolbar toggle; save on every change after that.
   const colsUser = currentUser?.username || "shared"
@@ -491,7 +496,7 @@ export default function CheckInventoryPage() {
     page: historyPage,
     pageSize: historyPageSize,
     search: searchTerm,
-    crmName: crmNameFilter,
+    crmName: historyCrm,
     extra: { availability: availabilityFilter, editable: onlyEditable ? "true" : "all" },
   })
   const processedOrders = history.rows
@@ -592,11 +597,8 @@ export default function CheckInventoryPage() {
 
   // Update the filteredOrders useMemo to include role-based filtering
   const filteredOrders = useMemo(() => {
-    let filtered = filterByAccess(orders, currentUser);
-
-    if (crmNameFilter !== "all") {
-      filtered = filtered.filter((order) => order.crmName === crmNameFilter)
-    }
+    // An order on hold is not due, same as on the dashboard.
+    let filtered = filterByAccess(orders, currentUser).filter((o) => matches(o.isHold ? { ...o, plannedAt: null } : o))
 
     if (searchTerm) {
       filtered = filtered.filter((order) => {
@@ -618,22 +620,23 @@ export default function CheckInventoryPage() {
     }
 
     return filtered
-  }, [orders, searchTerm, selectedColumn, currentUser, crmNameFilter])
+  }, [orders, searchTerm, selectedColumn, currentUser, matches])
 
   // Filter orders based on status (pre-filtered by fetchOrders)
   // Each pending sub-tab shows one kind of wave: New / Partial (stored as "repeat") / Updated.
-  // Held orders leave New / Partial / Updated and show only in On-Hold.
+  // Held orders leave New / Partial / Updated and show only in On-Hold and All.
   const pendingCounts = useMemo(
     () =>
       ({
         ...Object.fromEntries(PENDING_TABS.map((t) => [t.id, filteredOrders.filter((o) => !o.isHold && o.tab === t.scanType).length])),
         hold: filteredOrders.filter((o) => o.isHold).length,
+        all: filteredOrders.length,
       }) as Record<string, number>,
     [filteredOrders]
   )
   const pendingOrders = useMemo(() => {
     const tab = PENDING_TABS.find((t) => t.id === currentTab)
-    const rows = currentTab === "hold" ? filteredOrders.filter((o) => o.isHold) : filteredOrders.filter((o) => !o.isHold && (!tab || o.tab === tab.scanType))
+    const rows = currentTab === "all" ? filteredOrders : currentTab === "hold" ? filteredOrders.filter((o) => o.isHold) : filteredOrders.filter((o) => !o.isHold && (!tab || o.tab === tab.scanType))
     // Urgent first; the sort is stable, so the existing order is kept inside each group.
     return [...rows].sort((a, b) => Number(b.priority === "urgent") - Number(a.priority === "urgent"))
   }, [filteredOrders, currentTab])
@@ -655,7 +658,7 @@ export default function CheckInventoryPage() {
 
   const historyTotalPages = Math.ceil(processedTotal / historyPageSize) || 1
   // Filters can shrink the list under the current page.
-  useEffect(() => { setHistoryPage(1) }, [searchTerm, selectedColumn, availabilityFilter, crmNameFilter, onlyEditable])
+  useEffect(() => { setHistoryPage(1) }, [searchTerm, selectedColumn, availabilityFilter, historyCrm, onlyEditable])
   const historyPageRows = processedOrders
 
   const activeColumns = useMemo(() => {
@@ -674,6 +677,7 @@ export default function CheckInventoryPage() {
 
   const tabs = useMemo(
     () => [
+      { id: "all", label: "All", count: pendingCounts.all },
       ...PENDING_TABS.map((t) => ({ id: t.id as string, label: t.label, count: pendingCounts[t.id] })),
       { id: "history", label: "History", count: processedTotal },
       { id: "hold", label: "On-Hold", count: pendingCounts.hold },
@@ -682,14 +686,7 @@ export default function CheckInventoryPage() {
   )
 
   const activeChips = useMemo(() => {
-    const chips: { key: string; label: string; onRemove: () => void }[] = []
-    if (crmNameFilter !== "all") {
-      chips.push({
-        key: "crm",
-        label: `CRM: ${crmNameFilter}`,
-        onRemove: () => setCrmNameFilter("all"),
-      })
-    }
+    const chips = [...stageFilters.chips]
     if (currentTab === "history" && availabilityFilter !== "all") {
       chips.push({
         key: "availability",
@@ -705,17 +702,17 @@ export default function CheckInventoryPage() {
       })
     }
     return chips
-  }, [crmNameFilter, availabilityFilter, onlyEditable, currentTab])
+  }, [stageFilters.chips, availabilityFilter, onlyEditable, currentTab])
 
-  // Shown as the badge on the Filters button; the status / editable filters only exist on History.
-  const activeFilterCount =
-    (crmNameFilter !== "all" ? 1 : 0) + (currentTab === "history" ? (availabilityFilter !== "all" ? 1 : 0) + (onlyEditable ? 1 : 0) : 0)
+  const clearHistoryFilters = () => {
+    setAvailabilityFilter("all")
+    setOnlyEditable(false)
+  }
 
   const handleClearAllFilters = () => {
     setSearchTerm("")
-    setCrmNameFilter("all")
-    setAvailabilityFilter("all")
-    setOnlyEditable(false)
+    stageFilters.clear()
+    clearHistoryFilters()
   }
 
   const getColumnMinWidth = (key: string) => {
@@ -1661,60 +1658,33 @@ export default function CheckInventoryPage() {
             placeholder="Search order, company, item, contact..."
             className="min-w-[220px] flex-1"
           />
-          {/* CRM Name, Status and "not yet processed in Pre-Invoice" live in one Filters popover, so the tabs,
-              search and buttons stay on a single row. */}
-          <Popover>
-            <PopoverTrigger asChild>
-              <Button variant="outline" size="sm" className="h-9 gap-1.5 text-xs font-medium border-input bg-card hover:bg-accent" aria-label="Filters" title="Filters">
-                <Filter className="h-3.5 w-3.5" />
-                {activeFilterCount > 0 && (
-                  <span className="rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground">{activeFilterCount}</span>
-                )}
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-72 space-y-3">
-              <div className="space-y-1.5">
-                <p className="text-xs font-medium text-muted-foreground">CRM Name</p>
-                <Select value={crmNameFilter} onValueChange={setCrmNameFilter}>
-                  <SelectTrigger className="h-9 text-xs border-input bg-card">
-                    <SelectValue placeholder="All CRM Names" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all" className="text-xs">
-                      All CRM Names
-                    </SelectItem>
-                    {crmNameOptions.map((name) => (
-                      <SelectItem key={name} value={name} className="text-xs">
-                        {name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              {currentTab === "history" && (
-                <div className="space-y-1.5">
-                  <p className="text-xs font-medium text-muted-foreground">Status</p>
-                  <Select value={availabilityFilter} onValueChange={setAvailabilityFilter}>
-                    <SelectTrigger className="h-9 text-xs border-input bg-card">
-                      <SelectValue placeholder="Filter by status" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all" className="text-xs">All Statuses</SelectItem>
-                      <SelectItem value="Available" className="text-xs">Available</SelectItem>
-                      <SelectItem value="Not Available" className="text-xs">Not Available</SelectItem>
-                      <SelectItem value="Partial" className="text-xs">Partial</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
-              {currentTab === "history" && (
-                <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
-                  <Checkbox checked={onlyEditable} onCheckedChange={(c) => setOnlyEditable(c === true)} />
-                  <span>Not yet processed in Pre-Invoice</span>
-                </label>
-              )}
-            </PopoverContent>
-          </Popover>
+          <StageFiltersDialog
+            filters={stageFilters}
+            crmNames={crmNameOptions}
+            results={currentTab === "history" ? processedTotal : pendingOrders.length}
+            extra={currentTab !== "history" ? undefined : {
+              active: (availabilityFilter !== "all" ? 1 : 0) + (onlyEditable ? 1 : 0),
+              clear: clearHistoryFilters,
+              fields: (
+                <>
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-medium text-muted-foreground">Status</p>
+                    <Select value={availabilityFilter} onValueChange={setAvailabilityFilter}>
+                      <SelectTrigger className="h-9 text-sm" aria-label="Status"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">All statuses</SelectItem>
+                        {["Available", "Not Available", "Partial"].map((v) => <SelectItem key={v} value={v}>{v}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <label className="flex cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground">
+                    <Checkbox checked={onlyEditable} onCheckedChange={(c) => setOnlyEditable(c === true)} />
+                    <span>Not yet processed in Pre-Invoice</span>
+                  </label>
+                </>
+              ),
+            }}
+          />
           <DropdownMenu onOpenChange={(open) => open && fetchNotifications()}>
             <DropdownMenuTrigger asChild>
               <Button variant="outline" size="sm" className="relative h-9 gap-1.5 text-xs font-medium border-input bg-card hover:bg-accent" aria-label="Edits" title="Edits">

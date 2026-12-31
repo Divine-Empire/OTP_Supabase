@@ -8,9 +8,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Label } from "@/components/ui/label"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { RefreshCw, Eye, Filter, FileText, MessageCircle } from "lucide-react"
+import { RefreshCw, Eye, FileText, MessageCircle } from "lucide-react"
 import { WhatsappDialog } from "./whatsapp-dialog"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { CertificateDialog } from "./certificate-formats/certificate-dialog"
 import { EditCertificateDialog } from "./edit-certificate-dialog"
 import { BatchCertificateDialog, type CertificateSnapshot } from "./certificate-formats/batch-certificate-dialog"
@@ -20,14 +19,14 @@ import { useAuth } from "@/components/auth-provider"
 import { mapCalibrationPendingRowToUI, mapCalibrationHistoryRowToUI } from "@/lib/otp-utils"
 import { invalidateSidebarPendingCounts } from "@/components/layout/sidebar"
 import { MobileRecordCard } from "@/components/mobile-record-card"
-import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge } from "@/components/shared"
+import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge, StageFiltersDialog } from "@/components/shared"
 import { toast } from "sonner"
 import { plannedActualFirst } from "@/lib/stage-columns"
 
 // Column definitions for Pending tab
 const pendingColumns = plannedActualFirst([
   { key: "actions", label: "Actions", searchable: false },
-  { key: "timestamp", label: "Timestamp", searchable: true },
+  { key: "timestamp", label: "Order Received", searchable: true },
   { key: "orderNo", label: "Order No.", searchable: true },
   { key: "quotationNo", label: "Quotation No.", searchable: true },
   { key: "companyName", label: "Company Name", searchable: true },
@@ -62,12 +61,13 @@ const historyColumns = plannedActualFirst([
   { key: "whatsappSentAt", label: "WhatsApp Sent At", searchable: true },
 ])
 
-// Only Timestamp, Order No., Quotation No., Company Name, Contact Person
+// Only Order No., Quotation No., Company Name, Contact Person
 // Name, Contact Number, Invoice Number, Invoice Copy, Invoice Date are
 // shown by default -- everything else (CRM Name, Item List, and this
 // stage's own certificate/remarks/created-by fields) is still toggleable
 // via Column Visibility, just hidden by default.
 const DEFAULT_HIDDEN_COLUMNS = new Set([
+  "timestamp",
   "certificateNumber",
   "certificateType",
   "certificateUpload",
@@ -105,9 +105,8 @@ export default function CalibrationPage() {
     tabs,
     searchTerm,
     setSearchTerm,
-    crmNameFilter,
-    setCrmNameFilter,
     crmNameOptions,
+    stageFilters,
     extraValues,
     setExtraFilter,
     extraOptions,
@@ -120,6 +119,7 @@ export default function CalibrationPage() {
     columnPanel,
     activeColumns,
     activeRows,
+    filteredPendingRows,
     historyTotal,
     historyTotalPages,
     history,
@@ -130,6 +130,7 @@ export default function CalibrationPage() {
     historyColumns,
     currentUser,
     defaultHiddenColumns: DEFAULT_HIDDEN_COLUMNS,
+    stageKey: "calibration",
     extraFilters: [{ key: "calibrationType", label: "Type", field: "calibrationType" }],
   })
   // History is fetched a page at a time by the hook; these keep the page's older names.
@@ -390,7 +391,6 @@ export default function CalibrationPage() {
     )
   }
 
-  const activeFilterCount = [crmNameFilter, calibrationTypeFilter].filter((v) => v && v !== "all").length
 
   if (error) {
     return (
@@ -436,55 +436,27 @@ export default function CalibrationPage() {
               <span>WhatsApp</span>
             </Button>
           )}
-          <Popover>
-            <PopoverTrigger asChild>
-              <Button variant="outline" size="sm" className="h-9 gap-1.5 text-xs font-medium border-input bg-card hover:bg-accent">
-                <Filter className="h-3.5 w-3.5" />
-                <span>Filters</span>
-                {activeFilterCount > 0 && (
-                  <span className="rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground">{activeFilterCount}</span>
-                )}
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-64 space-y-3">
-            <div className="space-y-1.5">
-              <p className="text-xs font-medium text-muted-foreground">CRM Name</p>
-              <Select value={crmNameFilter} onValueChange={setCrmNameFilter}>
-                <SelectTrigger className="h-9 text-xs border-input bg-card">
-                  <SelectValue placeholder="All CRM Names" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all" className="text-xs">
-                    All CRM Names
-                  </SelectItem>
-                  {crmNameOptions.map((o) => (
-                    <SelectItem key={o} value={o} className="text-xs">
-                      {o}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <p className="text-xs font-medium text-muted-foreground">Type</p>
-              <Select value={calibrationTypeFilter} onValueChange={setCalibrationTypeFilter}>
-                <SelectTrigger className="h-9 text-xs border-input bg-card">
-                  <SelectValue placeholder="All Types" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all" className="text-xs">
-                    All Types
-                  </SelectItem>
-                  {calibrationTypeOptions.map((o) => (
-                    <SelectItem key={o} value={o} className="text-xs">
-                      {o}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            </PopoverContent>
-          </Popover>
+          <StageFiltersDialog
+            filters={stageFilters}
+            crmNames={crmNameOptions}
+            results={currentTab === "history" ? historyTotal : filteredPendingRows.length}
+            extra={{
+              active: calibrationTypeFilter !== "all" ? 1 : 0,
+              clear: () => setCalibrationTypeFilter("all"),
+              fields: (
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-muted-foreground">Calibration type</p>
+                  <Select value={calibrationTypeFilter} onValueChange={setCalibrationTypeFilter}>
+                    <SelectTrigger className="h-9 text-sm" aria-label="Calibration type"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All types</SelectItem>
+                      {calibrationTypeOptions.map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+              ),
+            }}
+          />
           <Button
             onClick={handleRefresh}
             variant="outline"

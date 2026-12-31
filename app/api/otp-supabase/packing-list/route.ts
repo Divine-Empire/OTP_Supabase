@@ -659,6 +659,7 @@ export async function GET(request: Request) {
         acceptance: acceptanceByOrder.get(orderId) || null,
         inventory: null,
         scanType: "repeat",
+        dueSince: rows[rows.length - 1].created_at, // rows are newest first
         shortageItems,
       }
     })

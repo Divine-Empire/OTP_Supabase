@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useState } from "react"
+import { useCallback, useState, type ReactNode } from "react"
 import { Filter } from "lucide-react"
 import { MultiSelect } from "@/components/dashboard/multi-select"
 import { Button } from "@/components/ui/button"
@@ -45,8 +45,10 @@ export function useStageFilters(user: AccessUser | null | undefined, isHistory: 
 }
 
 // "Filters" button and its dialog; a change applies at once. crmNames = CRMs of the loaded rows and the History facet.
-export function StageFiltersDialog({ filters: f, crmNames, results }: { filters: ReturnType<typeof useStageFilters>; crmNames: string[]; results: number }) {
-  if (f.isHistory && !f.showCrm) return null
+// extra = the page's own filters for the open tab: their fields, how many are set, and how to clear them.
+export function StageFiltersDialog({ filters: f, crmNames, results, extra }: { filters: ReturnType<typeof useStageFilters>; crmNames: string[]; results: number; extra?: { fields: ReactNode; active: number; clear: () => void } }) {
+  if (f.isHistory && !f.showCrm && !extra) return null
+  const active = f.chips.length + (extra?.active ?? 0)
   // picked ones stay listed even when they have no row left
   const crmOptions = Array.from(new Set([...crmNames, ...f.crms])).filter(Boolean).sort()
   const label = "text-xs font-medium text-muted-foreground"
@@ -62,7 +64,7 @@ export function StageFiltersDialog({ filters: f, crmNames, results }: { filters:
         <Button variant="outline" size="sm" className="h-9 gap-1.5 text-xs font-medium border-input bg-card hover:bg-accent">
           <Filter className="h-3.5 w-3.5" />
           Filters
-          {f.chips.length > 0 && <span className="rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground">{f.chips.length}</span>}
+          {active > 0 && <span className="rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground">{active}</span>}
         </Button>
       </DialogTrigger>
       <DialogContent className="w-[calc(100%-2rem)] max-w-sm rounded-lg">
@@ -70,7 +72,7 @@ export function StageFiltersDialog({ filters: f, crmNames, results }: { filters:
           <DialogTitle>Filters</DialogTitle>
           <DialogDescription>The list updates as you choose.</DialogDescription>
         </DialogHeader>
-        {f.isHistory ? (
+        {f.isHistory ? f.showCrm && (
           <div className="space-y-1.5">
             <p className={label}>CRM</p>
             <Select value={f.historyCrm} onValueChange={(v) => f.set({ historyCrm: v })}>
@@ -98,8 +100,9 @@ export function StageFiltersDialog({ filters: f, crmNames, results }: { filters:
             {pick(f.locationOptions, f.locations, "locations", "Locations")}
           </>
         )}
+        {extra?.fields}
         <div className="flex justify-end gap-2 pt-1">
-          <Button variant="outline" size="sm" onClick={f.clear} disabled={!f.chips.length}>Clear filters</Button>
+          <Button variant="outline" size="sm" onClick={() => { f.clear(); extra?.clear() }} disabled={!active}>Clear filters</Button>
           <DialogClose asChild><Button size="sm">Show {results} {results === 1 ? "record" : "records"}</Button></DialogClose>
         </div>
       </DialogContent>

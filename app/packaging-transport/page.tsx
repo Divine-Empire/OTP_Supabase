@@ -12,11 +12,12 @@ import { Textarea } from "@/components/ui/textarea"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { RefreshCw, Eye, X, SlidersHorizontal, Camera, Upload } from "lucide-react"
 import { useStageList } from "@/hooks/use-stage-list"
+import { stageDeepLink } from "@/lib/deep-link"
 import { useAuth } from "@/components/auth-provider"
 import { mapPackagingTransportPendingRowToUI, mapPackagingTransportHistoryRowToUI } from "@/lib/otp-utils"
 import { getSectionForMode, isReceivingSection, isBiltyRequired, FIELD_DEFS, type FieldKey } from "@/lib/dispatch-mode"
 import { MobileRecordCard } from "@/components/mobile-record-card"
-import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge } from "@/components/shared"
+import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge, StageFiltersDialog } from "@/components/shared"
 import { toast } from "sonner"
 import { plannedActualFirst } from "@/lib/stage-columns"
 
@@ -120,7 +121,7 @@ function PhotoField({
 const pendingColumns = plannedActualFirst([
   { key: "actions", label: "Actions", searchable: false },
   { key: "draftStatus", label: "Status", searchable: false },
-  { key: "timestamp", label: "Timestamp", searchable: true },
+  { key: "timestamp", label: "Order Received", searchable: true },
   { key: "orderNo", label: "Order No.", searchable: true },
   { key: "quotationNo", label: "Quotation No.", searchable: true },
   { key: "companyName", label: "Company Name", searchable: true },
@@ -155,13 +156,14 @@ const historyColumns = plannedActualFirst([
   { key: "actual", label: "Actual", searchable: true },
 ])
 
-// Only Timestamp, Order No., Quotation No., Company Name, Contact Person
+// Only Order No., Quotation No., Company Name, Contact Person
 // Name, Contact Number, Invoice Number, Invoice Copy, Invoice Date are
 // shown by default -- everything else is still toggleable via Column
 // Visibility, just hidden by default. draftStatus ("Status") is left out of
 // this set deliberately -- it's operational furniture (like Actions), not
 // one of the enumerated data columns.
 const DEFAULT_HIDDEN_COLUMNS = new Set([
+  "timestamp",
   "itemList",
   "beforePhoto",
   "afterPhoto",
@@ -216,10 +218,14 @@ export default function PackagingTransportPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [selectedOrder, setSelectedOrder] = useState<any>(null)
-  // Pending has two sections: Packaging (no documentation yet) and Dispatch (documentation saved, dispatch not submitted).
+  // Pending has two sections: Packaging (no documentation yet) and Dispatch (documentation saved, dispatch not submitted);
+  // All shows both, and is what ?tab=pending links (dashboard, search) open.
   // Phones: the toolbar below can be folded away for more room.
   const [controlsOpen, setControlsOpen] = useState(false)
-  const [pendingKind, setPendingKind] = useState<"packaging" | "dispatch">("packaging")
+  const [pendingKind, setPendingKind] = useState<"all" | "packaging" | "dispatch">("packaging")
+  useEffect(() => {
+    if (stageDeepLink().tab === "pending") setPendingKind("all")
+  }, [])
 
   const [beforePhotoFiles, setBeforePhotoFiles] = useState<File[]>([])
   const [afterPhotoFiles, setAfterPhotoFiles] = useState<File[]>([])
@@ -267,9 +273,8 @@ export default function PackagingTransportPage() {
     tabs: listTabs,
     searchTerm,
     setSearchTerm,
-    crmNameFilter,
-    setCrmNameFilter,
     crmNameOptions,
+    stageFilters,
     activeChips,
     handleClearAllFilters,
     historyPage,
@@ -278,22 +283,27 @@ export default function PackagingTransportPage() {
     setHistoryPageSize,
     columnPanel,
     activeColumns,
-    activeRows,
+    filteredPendingRows,
+    historyPageRows,
     historyTotal,
     historyTotalPages,
     history,
   } = useStageList({
-    pendingRows: orders.filter((o) => !!o.isDraft === (pendingKind === "dispatch")),
+    pendingRows: orders,
     serverHistory: { url: "/api/otp-supabase/packaging-transport?status=history", map: mapPackagingTransportHistoryRowToUI },
     pendingColumns,
     historyColumns,
     currentUser,
     defaultHiddenColumns: DEFAULT_HIDDEN_COLUMNS,
     searchChip: true,
+    stageKey: "packaging-transport",
   })
+  const pendingOf = (kind: string) => (kind === "all" ? filteredPendingRows : filteredPendingRows.filter((o) => !!o.isDraft === (kind === "dispatch")))
+  const activeRows = currentTab === "history" ? historyPageRows : pendingOf(pendingKind)
   const tabs = [
-    { id: "packaging", label: "Pending (Packaging)", count: orders.filter((o) => !o.isDraft).length },
-    { id: "dispatch", label: "Pending (Dispatch)", count: orders.filter((o) => o.isDraft).length },
+    { id: "all", label: "All", count: filteredPendingRows.length },
+    { id: "packaging", label: "Pending (Packaging)", count: pendingOf("packaging").length },
+    { id: "dispatch", label: "Pending (Dispatch)", count: pendingOf("dispatch").length },
     listTabs[1],
   ]
   // Dispatch Details open only once the wave's invoice is uploaded.
@@ -614,7 +624,7 @@ export default function PackagingTransportPage() {
   }
 
   const handleTabChange = (value: string) => {
-    if (value !== "history") setPendingKind(value as "packaging" | "dispatch")
+    if (value !== "history") setPendingKind(value as typeof pendingKind)
     setCurrentTab(value === "history" ? "history" : "pending")
   }
 
@@ -683,25 +693,7 @@ export default function PackagingTransportPage() {
             placeholder="Search order no, company, contact, quotation, invoice..."
             className="min-w-[220px] flex-1"
           />
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="w-full sm:w-[180px]">
-              <Select value={crmNameFilter} onValueChange={setCrmNameFilter}>
-                <SelectTrigger className="h-9 text-xs border-input bg-card">
-                  <SelectValue placeholder="All CRM Names" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all" className="text-xs">
-                    All CRM Names
-                  </SelectItem>
-                  {crmNameOptions.map((name) => (
-                    <SelectItem key={name} value={name} className="text-xs">
-                      {name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
+          <StageFiltersDialog filters={stageFilters} crmNames={crmNameOptions} results={currentTab === "history" ? historyTotal : activeRows.length} />
           <Button
             onClick={handleRefresh}
             variant="outline"
@@ -756,7 +748,7 @@ export default function PackagingTransportPage() {
               searchTerm
                 ? "No matching records found"
                 : currentTab === "pending"
-                ? pendingKind === "dispatch" ? "No orders waiting for dispatch details" : "No orders waiting for packaging documentation"
+                ? { all: "No pending orders", dispatch: "No orders waiting for dispatch details", packaging: "No orders waiting for packaging documentation" }[pendingKind]
                 : "No processed orders found"
             }
             emptyDescription={
