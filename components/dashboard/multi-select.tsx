@@ -6,12 +6,13 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 
 // Checkbox dropdown with "Select all"; at least one option always stays selected.
-export function MultiSelect({ label, options, value, onChange, disabled }: {
+export function MultiSelect({ label, options, value, onChange, disabled, inDialog }: {
   label: string
   options: string[]
   value: string[]
   onChange: (v: string[]) => void
   disabled?: boolean
+  inDialog?: boolean // full width; modal, or the list can't be wheel-scrolled inside a dialog
 }) {
   const all = value.length === options.length
   const toggle = (o: string) => {
@@ -19,9 +20,9 @@ export function MultiSelect({ label, options, value, onChange, disabled }: {
     if (next.length) onChange(options.filter((x) => next.includes(x)))
   }
   return (
-    <Popover>
+    <Popover modal={inDialog}>
       <PopoverTrigger asChild>
-        <Button variant="outline" size="sm" className="h-9 min-w-0 flex-1 justify-between gap-2 sm:w-44 sm:flex-none" disabled={disabled}>
+        <Button variant="outline" size="sm" className={`h-9 min-w-0 justify-between gap-2 ${inDialog ? "w-full" : "flex-1 sm:w-44 sm:flex-none"}`} disabled={disabled}>
           <span className="truncate">{all ? `All ${label}` : value.length === 1 ? value[0] : `${value.length} ${label}`}</span>
           <ChevronDown className="h-4 w-4 shrink-0 opacity-60" />
         </Button>

@@ -12,20 +12,22 @@ import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { RefreshCw, Eye } from "lucide-react"
 import { useServerHistory } from "@/hooks/use-server-history"
+import { useColumnPrefs } from "@/hooks/use-column-prefs"
 import { stageDeepLink } from "@/lib/deep-link"
 import { toast } from "sonner"
 import { useAuth } from "@/components/auth-provider"
 import { mapIndentCreationRowToUI } from "@/lib/otp-utils"
 import { filterByAccess, crmNameOptionsFrom } from "@/lib/access"
 import { MobileRecordCard } from "@/components/mobile-record-card"
-import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge, useConfirmDialog } from "@/components/shared"
+import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge, StageFiltersDialog, useConfirmDialog, useStageFilters } from "@/components/shared"
 import { plannedActualFirst } from "@/lib/stage-columns"
 import { indentCreationFor } from "@/lib/packed-qty"
 import { INDENT_WAREHOUSES, indentWarehouseFor } from "@/lib/locations"
 
 // Base columns shared across all 3 tabs.
 const baseColumns = [
-  { key: "timestamp", label: "Timestamp", searchable: true },
+  { key: "planned", label: "Planned", searchable: true },
+  { key: "timestamp", label: "Order Received", searchable: true },
   { key: "orderNo", label: "Order No.", searchable: true },
   { key: "quotationNo", label: "Quotation No.", searchable: true },
   { key: "companyName", label: "Company Name", searchable: true },
@@ -65,6 +67,9 @@ const historyColumns = plannedActualFirst([
   { key: "actual", label: "Actual", searchable: true },
 ])
 
+const TAB_COLUMNS = { pending: pendingColumns, "material-received": materialReceivedColumns, history: historyColumns }
+const DEFAULT_HIDDEN_COLUMNS = new Set(["timestamp"])
+
 export default function IndentCreationPage() {
   const [pendingOrders, setPendingOrders] = useState<any[]>([])
   const [materialReceivedOrders, setMaterialReceivedOrders] = useState<any[]>([])
@@ -95,26 +100,17 @@ export default function IndentCreationPage() {
   const [itemListDialogItems, setItemListDialogItems] = useState<any[]>([])
   // POs PFMS linked to the open row's items + live PFMS stage (null = loading / not applicable).
   const [poStatus, setPoStatus] = useState<{ indentId: string; rows: any[] | null; error: string | null } | null>(null)
-  const [searchTerm, setSearchTerm] = useState(() => stageDeepLink().q)
-  const [crmNameFilter, setCrmNameFilter] = useState("all")
-  const [currentTab, setCurrentTab] = useState(() => stageDeepLink().tab || "pending")
+  const [searchTerm, setSearchTerm] = useState("")
+  const [currentTab, setCurrentTab] = useState("pending")
   const [isSubmitting, setIsSubmitting] = useState(false)
   // The process form re-opened on a Material Receiving row whose PFMS indent failed.
   const [isRetry, setIsRetry] = useState(false)
   // Indents whose PFMS call is running in the background (no Retry offered meanwhile).
   const [pfmsSending, setPfmsSending] = useState<Set<string>>(new Set())
 
-  const [visiblePendingColumns, setVisiblePendingColumns] = useState<Record<string, boolean>>(
-    pendingColumns.reduce((acc, col) => ({ ...acc, [col.key]: true }), {})
-  )
-  const [visibleMaterialReceivedColumns, setVisibleMaterialReceivedColumns] = useState<Record<string, boolean>>(
-    materialReceivedColumns.reduce((acc, col) => ({ ...acc, [col.key]: true }), {})
-  )
-  const [visibleHistoryColumns, setVisibleHistoryColumns] = useState<Record<string, boolean>>(
-    historyColumns.reduce((acc, col) => ({ ...acc, [col.key]: true }), {})
-  )
-
   const { user: currentUser } = useAuth()
+  const filters = useStageFilters(currentUser, currentTab === "history")
+  const columns = useColumnPrefs("indent-creation", TAB_COLUMNS, currentTab, DEFAULT_HIDDEN_COLUMNS, currentUser?.id)
 
   // History: one server page per request (search / CRM / access rules run in SQL).
   const history = useServerHistory({
@@ -124,7 +120,7 @@ export default function IndentCreationPage() {
     page: historyPage,
     pageSize: historyPageSize,
     search: searchTerm,
-    crmName: crmNameFilter,
+    crmName: filters.historyCrm,
   })
   const historyOrders = history.rows
   const historyTotal = history.total
@@ -171,66 +167,31 @@ export default function IndentCreationPage() {
   }
 
   useEffect(() => {
+    // Read here, not in useState: during an in-app navigation the first render still sees the previous page's URL.
+    const link = stageDeepLink()
+    setSearchTerm(link.q)
+    setCurrentTab(link.tab || "pending")
+    filters.set({ due: link.due, crms: link.crms, locations: link.locations })
     fetchPendingOrders()
     fetchMaterialReceivedOrders()
   }, [])
 
-  const filteredPendingOrders = useMemo(() => {
-    let filtered = filterByAccess(pendingOrders, currentUser)
-    if (crmNameFilter !== "all") filtered = filtered.filter((order) => order.crmName === crmNameFilter)
-    if (searchTerm) {
-      filtered = filtered.filter((order) => {
-        const searchableFields = pendingColumns
-          .filter((col) => col.searchable)
-          .map((col) => String(order[col.key] || "").toLowerCase())
-        return searchableFields.some((field) => field.includes(searchTerm.toLowerCase()))
-      })
-    }
-    return [...filtered].sort((a, b) => Number(b.priority === "urgent") - Number(a.priority === "urgent")) // Urgent first, stable
-  }, [pendingOrders, searchTerm, crmNameFilter, currentUser])
-
-  const crmNameOptions = useMemo(
-    () => Array.from(new Set([...crmNameOptionsFrom(filterByAccess(pendingOrders, currentUser)), ...(history.facets.crmName || [])])).sort(),
-    [pendingOrders, currentUser, history.facets]
-  )
-
-  const filteredMaterialReceivedOrders = useMemo(() => {
-    let filtered = filterByAccess(materialReceivedOrders, currentUser)
-    if (crmNameFilter !== "all") filtered = filtered.filter((order) => order.crmName === crmNameFilter)
-    if (searchTerm) {
-      filtered = filtered.filter((order) => {
-        const searchableFields = materialReceivedColumns
-          .filter((col) => col.searchable)
-          .map((col) => String(order[col.key] || "").toLowerCase())
-        return searchableFields.some((field) => field.includes(searchTerm.toLowerCase()))
-      })
-    }
-    return filtered
-  }, [materialReceivedOrders, searchTerm, crmNameFilter, currentUser])
+  const [filteredPendingOrders, filteredMaterialReceivedOrders] = useMemo(() => {
+    const term = searchTerm.toLowerCase()
+    return ([[pendingOrders, pendingColumns], [materialReceivedOrders, materialReceivedColumns]] as const).map(([rows, cols]) =>
+      filterByAccess(rows, currentUser)
+        .filter((order) => filters.matches(order) && (!term || cols.some((col) => col.searchable && String(order[col.key] || "").toLowerCase().includes(term))))
+        .sort((a, b) => Number(b.priority === "urgent") - Number(a.priority === "urgent")) // Urgent first, stable
+    )
+  }, [pendingOrders, materialReceivedOrders, searchTerm, filters.matches, currentUser])
 
   // Already filtered and paged by the server.
   const filteredHistoryOrders = historyOrders
 
   // Any filter/search change can shrink the list under the current page.
-  useEffect(() => { setHistoryPage(1) }, [searchTerm, crmNameFilter])
+  useEffect(() => { setHistoryPage(1) }, [searchTerm, filters.historyCrm])
 
   const historyPageRows = historyOrders
-
-  const togglePendingColumn = (columnKey: string) =>
-    setVisiblePendingColumns((prev) => ({ ...prev, [columnKey]: !prev[columnKey] }))
-  const toggleMaterialReceivedColumn = (columnKey: string) =>
-    setVisibleMaterialReceivedColumns((prev) => ({ ...prev, [columnKey]: !prev[columnKey] }))
-  const toggleHistoryColumn = (columnKey: string) =>
-    setVisibleHistoryColumns((prev) => ({ ...prev, [columnKey]: !prev[columnKey] }))
-  const showAllPendingColumns = () => setVisiblePendingColumns(pendingColumns.reduce((acc, col) => ({ ...acc, [col.key]: true }), {}))
-  const hideAllPendingColumns = () =>
-    setVisiblePendingColumns(pendingColumns.reduce((acc, col) => ({ ...acc, [col.key]: col.key === "actions" }), {}))
-  const showAllMaterialReceivedColumns = () =>
-    setVisibleMaterialReceivedColumns(materialReceivedColumns.reduce((acc, col) => ({ ...acc, [col.key]: true }), {}))
-  const hideAllMaterialReceivedColumns = () =>
-    setVisibleMaterialReceivedColumns(materialReceivedColumns.reduce((acc, col) => ({ ...acc, [col.key]: col.key === "actionsMR" }), {}))
-  const showAllHistoryColumns = () => setVisibleHistoryColumns(historyColumns.reduce((acc, col) => ({ ...acc, [col.key]: true }), {}))
-  const hideAllHistoryColumns = () => setVisibleHistoryColumns(historyColumns.reduce((acc, col) => ({ ...acc, [col.key]: false }), {}))
 
   // The qty currently typed in the form, and what that makes the indent: Full-Order or Partial.
   const formItems = Object.entries(formQty).map(([item_name, qty]) => ({ item_name, qty: Number(qty) || 0 }))
@@ -568,19 +529,6 @@ export default function IndentCreationPage() {
     }
   }
 
-  const columnPanel =
-    currentTab === "pending"
-      ? { columns: pendingColumns, visible: visiblePendingColumns, toggle: togglePendingColumn, showAll: showAllPendingColumns, hideAll: hideAllPendingColumns }
-      : currentTab === "material-received"
-        ? {
-            columns: materialReceivedColumns,
-            visible: visibleMaterialReceivedColumns,
-            toggle: toggleMaterialReceivedColumn,
-            showAll: showAllMaterialReceivedColumns,
-            hideAll: hideAllMaterialReceivedColumns,
-          }
-        : { columns: historyColumns, visible: visibleHistoryColumns, toggle: toggleHistoryColumn, showAll: showAllHistoryColumns, hideAll: hideAllHistoryColumns }
-
   const activeRows =
     currentTab === "pending" ? filteredPendingOrders : currentTab === "material-received" ? filteredMaterialReceivedOrders : filteredHistoryOrders
 
@@ -593,25 +541,11 @@ export default function IndentCreationPage() {
     [filteredPendingOrders.length, filteredMaterialReceivedOrders.length, historyTotal]
   )
 
-  const activeColumns = useMemo(() => {
-    return columnPanel.columns.filter((c) => columnPanel.visible[c.key])
-  }, [columnPanel.columns, columnPanel.visible])
-
-  const activeChips = useMemo(() => {
-    const chips = []
-    if (crmNameFilter && crmNameFilter !== "all") {
-      chips.push({
-        key: "crm",
-        label: `CRM: ${crmNameFilter}`,
-        onRemove: () => setCrmNameFilter("all"),
-      })
-    }
-    return chips
-  }, [crmNameFilter])
+  const activeColumns = columns.options.filter((c) => columns.visible[c.key])
 
   const handleClearAllFilters = () => {
     setSearchTerm("")
-    setCrmNameFilter("all")
+    filters.clear()
   }
 
   const handleTabChange = (val: string) => {
@@ -668,23 +602,11 @@ export default function IndentCreationPage() {
             placeholder="Search order no, company, contact, quotation..."
             className="min-w-[220px] flex-1"
           />
-          <div className="w-[180px]">
-            <Select value={crmNameFilter} onValueChange={setCrmNameFilter}>
-              <SelectTrigger className="h-9 text-xs border-input bg-card">
-                <SelectValue placeholder="All CRM Names" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all" className="text-xs">
-                  All CRM Names
-                </SelectItem>
-                {crmNameOptions.map((name) => (
-                  <SelectItem key={name} value={name} className="text-xs">
-                    {name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          <StageFiltersDialog
+            filters={filters}
+            crmNames={[...crmNameOptionsFrom(filterByAccess([...pendingOrders, ...materialReceivedOrders], currentUser)), ...(history.facets.crmName || [])]}
+            results={currentTab === "history" ? historyTotal : activeRows.length}
+          />
           <Button
             onClick={() => {
               fetchPendingOrders()
@@ -698,16 +620,10 @@ export default function IndentCreationPage() {
             <RefreshCw className="h-3.5 w-3.5" />
             <span>Refresh</span>
           </Button>
-          <ColumnSelector
-            options={columnPanel.columns}
-            visible={columnPanel.visible}
-            onToggle={columnPanel.toggle}
-            onSelectAll={columnPanel.showAll}
-            onHideAll={columnPanel.hideAll}
-          />
+          <ColumnSelector {...columns} />
         </div>
 
-        <FilterChips chips={activeChips} onClearAll={handleClearAllFilters} className="-mt-1" />
+        <FilterChips chips={filters.chips} onClearAll={handleClearAllFilters} className="-mt-1" />
 
         {/* Unified Enterprise DataTable */}
         <div className="flex-1 flex flex-col min-h-0">
@@ -734,7 +650,7 @@ export default function IndentCreationPage() {
                 : false
             }
             emptyTitle={
-              searchTerm
+              searchTerm || filters.chips.length
                 ? "No matching indents found"
                 : currentTab === "pending"
                 ? "No pending indents"
@@ -743,7 +659,7 @@ export default function IndentCreationPage() {
                 : "No processed indents found"
             }
             emptyDescription={
-              searchTerm ? "Try adjusting your search terms or clearing CRM filters." : undefined
+              searchTerm || filters.chips.length ? "Try adjusting your search or clearing the filters." : undefined
             }
             simpleFooter={currentTab !== "history"}
             currentPage={historyPage}
@@ -776,8 +692,8 @@ export default function IndentCreationPage() {
             )}
             renderCard={(order) => (
               <MobileRecordCard
-                columns={columnPanel.columns}
-                visibleColumns={columnPanel.visible}
+                columns={columns.options}
+                visibleColumns={columns.visible}
                 record={order}
                 renderCellContent={renderCellContent}
               />

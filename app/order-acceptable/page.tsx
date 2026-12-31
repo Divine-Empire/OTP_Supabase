@@ -13,14 +13,14 @@ import { Textarea } from "@/components/ui/textarea"
 import { Input } from "@/components/ui/input"
 import { RefreshCw, Eye } from "lucide-react"
 import { useServerHistory } from "@/hooks/use-server-history"
-import { matchesDue, matchesPick, stageDeepLink, type Due } from "@/lib/deep-link"
+import { useColumnPrefs } from "@/hooks/use-column-prefs"
+import { stageDeepLink } from "@/lib/deep-link"
 import { useAuth } from "@/components/auth-provider"
 
 import { mapOrderAcceptableRowToUI } from "@/lib/otp-utils"
-import { canSeeLocation, filterByAccess } from "@/lib/access"
-import { MultiSelect } from "@/components/dashboard/multi-select"
+import { crmNameOptionsFrom, filterByAccess } from "@/lib/access"
 import { MobileRecordCard } from "@/components/mobile-record-card"
-import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge } from "@/components/shared"
+import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge, StageFiltersDialog, useStageFilters } from "@/components/shared"
 import { toast } from "sonner"
 import { plannedActualFirst } from "@/lib/stage-columns"
 
@@ -61,7 +61,8 @@ const historyColumns = plannedActualFirst([
   { key: "actual", label: "Actual", searchable: true },
 ])
 
-const DUE_LABELS: Record<Due, string> = { all: "All pending", today: "Today's pending", overdue: "Overdue pending" }
+// Hidden until the user turns them on in Column Visibility; everything else starts visible.
+const DEFAULT_HIDDEN_COLUMNS = new Set(["timestamp", "offerShow", "conveyedForRegistration"])
 
 const checklistItems = [
   "Item Specification",
@@ -86,23 +87,12 @@ export default function OrderAcceptablePage() {
   const [searchTerm, setSearchTerm] = useState("")
   const [currentTab, setCurrentTab] = useState("pending")
   const [isSubmitting, setIsSubmitting] = useState(false)
-  // Pending filters, same as the dashboard cards that link here; [] = all
-  const [dueFilter, setDueFilter] = useState<Due>("all")
-  const [pendingCrms, setPendingCrms] = useState<string[]>([])
-  const [pendingLocations, setPendingLocations] = useState<string[]>([])
   const [historyPage, setHistoryPage] = useState(1)
   const [historyPageSize, setHistoryPageSize] = useState(50)
-  // Hidden until the user turns them on in Column Visibility; everything else starts visible.
-  const DEFAULT_HIDDEN_COLUMNS = new Set(["timestamp", "offerShow", "conveyedForRegistration"])
-  const [visiblePendingColumns, setVisiblePendingColumns] = useState<Record<string, boolean>>(
-    pendingColumns.reduce((acc, col) => ({ ...acc, [col.key]: !DEFAULT_HIDDEN_COLUMNS.has(col.key) }), {})
-  )
-  const [visibleHistoryColumns, setVisibleHistoryColumns] = useState<Record<string, boolean>>(
-    historyColumns.reduce((acc, col) => ({ ...acc, [col.key]: !DEFAULT_HIDDEN_COLUMNS.has(col.key) }), {})
-  )
-  const [historyCreFilter, setHistoryCreFilter] = useState("all")
   const [creName, setCreName] = useState("")
   const { user: currentUser } = useAuth()
+  const filters = useStageFilters(currentUser, currentTab === "history")
+  const columns = useColumnPrefs("order-acceptable", { pending: pendingColumns, history: historyColumns }, currentTab, DEFAULT_HIDDEN_COLUMNS, currentUser?.id)
 
   // History: one server page per request (search / CRM / access rules run in SQL).
   const history = useServerHistory({
@@ -112,7 +102,7 @@ export default function OrderAcceptablePage() {
     page: historyPage,
     pageSize: historyPageSize,
     search: searchTerm,
-    crmName: historyCreFilter,
+    crmName: filters.historyCrm,
   })
   const processedOrders = history.rows
   const processedTotal = history.total
@@ -148,9 +138,7 @@ export default function OrderAcceptablePage() {
     const link = stageDeepLink()
     setSearchTerm(link.q)
     setCurrentTab(link.tab || "pending")
-    setDueFilter(link.due)
-    setPendingCrms(link.crms)
-    setPendingLocations(link.locations)
+    filters.set({ due: link.due, crms: link.crms, locations: link.locations })
     fetchOrders()
   }, [])
 
@@ -170,24 +158,11 @@ export default function OrderAcceptablePage() {
       });
     }
 
-    return filtered.filter((order) =>
-      matchesDue(order.oaPlanned, dueFilter) && matchesPick(order.crmName, pendingCrms) && matchesPick(order.orderLocation, pendingLocations)
-    );
-  }, [orders, searchTerm, dueFilter, pendingCrms, pendingLocations, currentUser]);
+    return filtered.filter(filters.matches)
+  }, [orders, searchTerm, filters.matches, currentUser]);
 
   // Filter orders based on status
   const pendingOrders = filteredOrders
-
-  // Pending CRMs plus every CRM in the whole History (server facet).
-  const creOptions = useMemo(() => {
-    // picked ones stay listed even when they have no pending row left
-    const options = new Set<string>([...(history.facets.crmName || []), ...pendingCrms])
-    filterByAccess(orders, currentUser).forEach((order) => {
-      if (order.crmName) options.add(order.crmName)
-    })
-    return Array.from(options).sort()
-  }, [orders, currentUser, history.facets, pendingCrms])
-  const locationOptions = ORDER_LOCATIONS.map((l) => l.label as string).filter((l) => canSeeLocation(l, currentUser))
 
   // Already filtered and paged by the server.
 
@@ -197,7 +172,7 @@ export default function OrderAcceptablePage() {
   }
 
   // Any filter/search change can shrink the list under the current page.
-  useEffect(() => { setHistoryPage(1) }, [searchTerm, historyCreFilter])
+  useEffect(() => { setHistoryPage(1) }, [searchTerm, filters.historyCrm])
 
   const historyPageRows = processedOrders
 
@@ -209,26 +184,6 @@ export default function OrderAcceptablePage() {
     setCreName("") // Reset CRE name
     setIsDialogOpen(true)
   }
-
-  // Column choices are remembered per user and tab, under the same key the other stages use (hooks/use-stage-list.ts).
-  const columnsKey = (tab: string) => `otp_cols_${currentUser?.id || "guest"}_order-acceptable_${tab}`
-  useEffect(() => {
-    if (!currentUser) return
-    for (const [tab, set] of [["pending", setVisiblePendingColumns], ["history", setVisibleHistoryColumns]] as const) {
-      try {
-        const saved = JSON.parse(localStorage.getItem(columnsKey(tab)) || "{}")
-        set((prev) => ({ ...prev, ...saved }))
-      } catch {}
-    }
-  }, [currentUser?.id])
-  const isPending = currentTab === "pending"
-  const tabColumns = isPending ? pendingColumns : historyColumns
-  const visibleColumns = isPending ? visiblePendingColumns : visibleHistoryColumns
-  const saveColumns = (next: Record<string, boolean>) => {
-    ;(isPending ? setVisiblePendingColumns : setVisibleHistoryColumns)(next)
-    localStorage.setItem(columnsKey(currentTab), JSON.stringify(next))
-  }
-  const setAllColumns = (show: boolean) => saveColumns(Object.fromEntries(tabColumns.map((c) => [c.key, show || c.key === "actions"])))
 
   const handleSubmit = async () => {
     // Add proper validation
@@ -422,33 +377,14 @@ export default function OrderAcceptablePage() {
     )
   }
 
-  const activeColumns = tabColumns.filter((col) => visibleColumns[col.key])
-  // A CRM login only ever gets its own orders (server rule), so it has no CRM filter; admin and HOD do.
-  const showCrmFilter = currentUser?.role === "admin" || !currentUser?.crmScope
-
-  const activeChips = []
-  if (searchTerm) {
-    activeChips.push({
-      key: "search",
-      label: `Search: "${searchTerm}"`,
-      onRemove: () => setSearchTerm(""),
-    })
-  }
-  if (currentTab === "pending") {
-    if (dueFilter !== "all") activeChips.push({ key: "due", label: DUE_LABELS[dueFilter], onRemove: () => setDueFilter("all") })
-    if (pendingCrms.length) activeChips.push({ key: "crm", label: `CRM: ${pendingCrms.join(", ")}`, onRemove: () => setPendingCrms([]) })
-    if (pendingLocations.length) activeChips.push({ key: "location", label: `Location: ${pendingLocations.join(", ")}`, onRemove: () => setPendingLocations([]) })
-  } else if (historyCreFilter !== "all") {
-    activeChips.push({ key: "crm", label: `CRM: ${historyCreFilter}`, onRemove: () => setHistoryCreFilter("all") })
-  }
-
+  const activeColumns = columns.options.filter((col) => columns.visible[col.key])
+  const activeChips = [
+    ...(searchTerm ? [{ key: "search", label: `Search: "${searchTerm}"`, onRemove: () => setSearchTerm("") }] : []),
+    ...filters.chips,
+  ]
   const handleClearAllFilters = () => {
     setSearchTerm("")
-    if (currentTab === "pending") {
-      setDueFilter("all")
-      setPendingCrms([])
-      setPendingLocations([])
-    } else setHistoryCreFilter("all")
+    filters.clear()
   }
 
   return (
@@ -474,41 +410,11 @@ export default function OrderAcceptablePage() {
             placeholder="Search order no, company, contact, quotation..."
             className="min-w-[220px] flex-1"
           />
-          {currentTab === "pending" ? (
-            <>
-              <Select value={dueFilter} onValueChange={(v) => setDueFilter(v as Due)}>
-                <SelectTrigger className="h-9 w-full text-sm border-input bg-card sm:w-44" aria-label="Pending type">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {Object.entries(DUE_LABELS).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
-                </SelectContent>
-              </Select>
-              <div className="flex w-full gap-2 sm:w-auto">
-              {([["CRMs", creOptions, pendingCrms, setPendingCrms], ["Locations", locationOptions, pendingLocations, setPendingLocations]] as const).map(([label, options, picked, set]) => (label !== "CRMs" || showCrmFilter) && (
-                <MultiSelect key={label} label={label} options={options} value={picked.length ? picked : options} onChange={(v) => set(v.length === options.length ? [] : v)} disabled={options.length < 2} />
-              ))}
-              </div>
-            </>
-          ) : showCrmFilter && (
-          <div className="w-[180px]">
-            <Select value={historyCreFilter} onValueChange={setHistoryCreFilter}>
-              <SelectTrigger className="h-9 text-xs border-input bg-card">
-                <SelectValue placeholder="All CRM Names" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all" className="text-xs">
-                  All CRM Names
-                </SelectItem>
-                {creOptions.map((cre) => (
-                  <SelectItem key={cre} value={cre} className="text-xs">
-                    {cre}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          )}
+          <StageFiltersDialog
+            filters={filters}
+            crmNames={[...crmNameOptionsFrom(filterByAccess(orders, currentUser)), ...(history.facets.crmName || [])]}
+            results={currentTab === "history" ? processedTotal : pendingOrders.length}
+          />
           <Button
             onClick={fetchOrders}
             variant="outline"
@@ -518,13 +424,7 @@ export default function OrderAcceptablePage() {
             <RefreshCw className="h-3.5 w-3.5" />
             <span>Refresh</span>
           </Button>
-          <ColumnSelector
-            options={tabColumns}
-            visible={visibleColumns}
-            onToggle={(key) => saveColumns({ ...visibleColumns, [key]: !visibleColumns[key] })}
-            onSelectAll={() => setAllColumns(true)}
-            onHideAll={() => setAllColumns(false)}
-          />
+          <ColumnSelector {...columns} />
         </div>
 
         <FilterChips chips={activeChips} onClearAll={handleClearAllFilters} className="-mt-1" />
@@ -590,8 +490,8 @@ export default function OrderAcceptablePage() {
             )}
             renderCard={(order) => (
               <MobileRecordCard
-                columns={tabColumns}
-                visibleColumns={visibleColumns}
+                columns={columns.options}
+                visibleColumns={columns.visible}
                 record={order}
                 renderCellContent={renderCellContent}
               />

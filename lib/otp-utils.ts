@@ -119,7 +119,7 @@ export function mapOrderAcceptableRowToUI(row: any): any {
     remarks: acceptance?.remark || "",
     remark: acceptance?.remark || "",
     processedBy: acceptance?.processed_by || "",
-    oaPlanned: order.order_acceptable_planned,
+    plannedAt: order.order_acceptable_planned,
     ciPlanned: acceptance?.check_inventory_planned,
     planned: formatDateTime(order.order_acceptable_planned),
     actual: acceptance ? formatDateTime(row.created_at) : "",
@@ -1157,6 +1157,13 @@ export function mapIndentCreationRowToUI(row: any): any {
 
   const order = row.order || {}
   const items = row.items || []
+  // Same planned dates as the dashboard (Database/114): the indent is due the day Packing List sends the shortage,
+  // its material the lead time after the indent. No lead time saved = no planned date.
+  const plannedAt = !row.indent_created_at
+    ? row.created_at
+    : row.receiving_lead_time != null
+      ? new Date(new Date(row.indent_created_at).getTime() + Number(row.receiving_lead_time) * 86400000).toISOString()
+      : null
 
   return {
     id: row.id,
@@ -1164,7 +1171,7 @@ export function mapIndentCreationRowToUI(row: any): any {
     orderId: order.id || row.order_id,
     orderNo: order.order_no || "",
     quotationNo: order.quotation_number || "",
-    timestamp: formatDateTime(row.created_at),
+    timestamp: formatDateTime(order.created_at),
     companyName: order.company_name || "",
     crmName: order.crm_name || "",
     orderLocation: order.order_location || "",
@@ -1194,10 +1201,8 @@ export function mapIndentCreationRowToUI(row: any): any {
     materialReceivedBy: row.material_received_by || "",
     materialReceivedAt: formatDateTime(row.material_received_at),
 
-    // No fixed planned date exists for Indent Creation (see
-    // Database/33_otp_stage_tat.sql) — created as soon as Packing List
-    // reports a first-time shortage, no TAT offset.
-    planned: "",
+    plannedAt,
+    planned: formatDateTime(plannedAt),
     actual: row.material_received ? formatDateTime(row.material_received_at) : formatDateTime(row.indent_created_at),
 
     items: items.map((it: any) => ({ name: it.item_name, qty: it.qty, itemCode: it.item_code })),

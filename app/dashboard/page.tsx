@@ -12,13 +12,13 @@ import { MultiSelect } from "@/components/dashboard/multi-select"
 import { MainLayout } from "@/components/layout/main-layout"
 
 // `key` = key prefix of otp_dashboard_crm (Database/114). `step` = the stage page (path and access step) its
-// numbers open; only for pages that read ?due= / ?crm= / ?location= (lib/deep-link.ts).
+// numbers open, on `tab` (default pending); only for pages that read ?due= / ?crm= / ?location= (lib/deep-link.ts).
 type Counts = Record<string, number>
 type Pair = readonly [done: number, target: number]
-const STAGES: { key: string; title: string; note: string; step?: string }[] = [
+const STAGES: { key: string; title: string; note: string; step?: string; tab?: string }[] = [
   { key: "accept", title: "Order Acceptable", note: "Orders accepted out of planned", step: "order-acceptable" },
-  { key: "indent", title: "Indent Generation", note: "Indents raised or rejected" },
-  { key: "recv", title: "Material Receiving", note: "Orders received out of planned" },
+  { key: "indent", title: "Indent Generation", note: "Indents raised or rejected", step: "indent-creation" },
+  { key: "recv", title: "Material Receiving", note: "Orders received out of planned", step: "indent-creation", tab: "material-received" },
   { key: "preinv", title: "Pre-Invoice", note: "Pre-Invoices submitted out of received" },
   { key: "deliv", title: "Orders Delivered", note: "Reports filed (overdue since 1 Dec)" },
 ]
@@ -201,10 +201,10 @@ export default function OrderDispatchDashboard() {
     load(next, options)
   }
 
-  // The stage page's Pending tab with this card's filters; undefined when the card has no page yet or the login can't open it.
-  const pendingLink = (step?: string, due?: "today" | "overdue") => {
+  // The stage page's pending list with this card's filters; undefined when the card has no page yet or the login can't open it.
+  const pendingLink = ({ step, tab = "pending" }: (typeof STAGES)[number], due?: "today" | "overdue") => {
     if (!step || !(user?.role === "admin" || user?.assignedSteps?.some((s) => s === "all" || s === step))) return undefined
-    const qs = new URLSearchParams({ tab: "pending", ...(due && { due }) })
+    const qs = new URLSearchParams({ tab, ...(due && { due }) })
     if (crms.length < options.crms.length) crms.forEach((c) => qs.append("crm", c))
     if (locations.length < options.locations.length) locations.forEach((l) => qs.append("location", l))
     return `/${step}?${qs}`
@@ -247,11 +247,11 @@ export default function OrderDispatchDashboard() {
             <section key={s.key} className={`bg-card p-4 2xl:col-span-1 ${i < 3 ? "lg:col-span-2" : "lg:col-span-3"} ${i < 4 ? "sm:col-span-3" : "sm:col-span-6"}`} aria-label={s.title}>
               <div className="flex items-baseline justify-between gap-2">
                 <h2 className="text-sm font-semibold">{s.title}</h2>
-                <PendingCount count={data.total[`${s.key}_pending`] ?? 0} href={pendingLink(s.step)} />
+                <PendingCount count={data.total[`${s.key}_pending`] ?? 0} href={pendingLink(s)} />
               </div>
               <div className="my-3 grid grid-cols-2">
-                <TargetRing label="Today" counts={pair(data.total, s.key)} href={pendingLink(s.step, "today")} />
-                <TargetRing label="Overdue" counts={pair(data.total, `${s.key}_od`)} href={pendingLink(s.step, "overdue")} />
+                <TargetRing label="Today" counts={pair(data.total, s.key)} href={pendingLink(s, "today")} />
+                <TargetRing label="Overdue" counts={pair(data.total, `${s.key}_od`)} href={pendingLink(s, "overdue")} />
               </div>
               <p className="text-center text-xs text-muted-foreground">{s.note}</p>
             </section>

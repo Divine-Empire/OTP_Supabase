@@ -51,7 +51,7 @@ export async function GET(request: Request) {
     // Remaining table), not the whole otp_orders row.
     const timer = createTimer()
     const orderCols =
-      "id, order_no, quotation_number, company_name, crm_name, order_location, items_accessories, contact_person, phone_number, quotation_copy" +
+      "id, created_at, order_no, quotation_number, company_name, crm_name, order_location, items_accessories, contact_person, phone_number, quotation_copy" +
       (status === "material-received" ? "" : ", items")
     const [access, data] = await Promise.all([
       timer.time("access", requestAccess(request)),
