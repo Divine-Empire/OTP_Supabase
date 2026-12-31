@@ -3,6 +3,7 @@ import { getSupabaseAdmin } from "@/lib/supabase"
 import { requestAccess } from "@/lib/request-access"
 import { crmNames, crmScopeFor } from "@/lib/crm-scope"
 import { ORDER_LOCATIONS } from "@/lib/locations"
+import { registrationPending } from "@/lib/client-registration"
 
 // The Dashboard cards from otp_dashboard_crm() (Database/114). Filters come as repeated
 // ?crm= / ?location= params; "*" = all, absent = the caller's default. A CRM login with
@@ -44,8 +45,15 @@ export async function GET(request: Request) {
     const crms = access.crmScoped ? access.crmNames : pick("crm", ownCrm ? [ownCrm] : null, crmOptions)
     const locations = access.location ? [access.location] : pick("location", null, locOptions)
 
-    const { data, error } = await getSupabaseAdmin().rpc("otp_dashboard_crm", { p_crms: crms, p_locations: locations })
-    if (error) throw error
+    const db = getSupabaseAdmin()
+    // Registration forms still to upload: a client has no location, so only the CRM filter applies.
+    const forms = registrationPending(db.from("lto_client_master").select("uuid", { count: "exact", head: true }))
+    const [{ data, error }, pending] = await Promise.all([
+      db.rpc("otp_dashboard_crm", { p_crms: crms, p_locations: locations }),
+      views.includes("crm") ? (crms ? forms.in("crm_name", crms) : forms) : null,
+    ])
+    if (error || pending?.error) throw error || pending.error
+    if (pending) data.total.registration_pending = pending.count ?? 0
     return NextResponse.json({ success: true, data, views, applied: { crms, locations }, options: { crms: crmOptions, locations: locOptions } })
   } catch (err: any) {
     console.error("GET /api/otp-supabase/dashboard exception:", err)

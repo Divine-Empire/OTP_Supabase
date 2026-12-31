@@ -1,7 +1,7 @@
 "use client"
 
-import { useState } from "react"
-import { Eye } from "lucide-react"
+import { useEffect, useState } from "react"
+import { Eye, Loader2, Upload } from "lucide-react"
 import { MainLayout } from "@/components/layout/main-layout"
 import { Button } from "@/components/ui/button"
 import { TableCell, TableRow } from "@/components/ui/table"
@@ -9,14 +9,82 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { useServerHistory } from "@/hooks/use-server-history"
 import { FilterSearch, DataTable, StatusBadge } from "@/components/shared"
 import type { StatusTone } from "@/components/shared"
+import { MultiSelect } from "@/components/dashboard/multi-select"
+import { compressImage } from "@/lib/compress-image"
+import { stageDeepLink } from "@/lib/deep-link"
+import { REGISTRATION_MAX_BYTES, REGISTRATION_TYPES } from "@/lib/client-registration"
 
-// Read-only view of the Lead-To-Order client master. A CRM login sees only the companies assigned to
+// The Lead-To-Order client master, read-only except the Registration Form (admin, and a CRM for its own clients). A CRM login sees only the companies assigned to
 // that CRM; everyone else sees all (decided by the server, app/api/otp-supabase/client-master).
 const TONE: Record<string, StatusTone> = { Existing: "success", New: "info", Lost: "danger" }
 const CLIENT_TYPES = ["Existing", "New", "Lost"]
 const DASH = <span className="text-muted-foreground">-</span>
 const text = (v: any) => (v === null || v === undefined || v === "" ? DASH : String(v))
 const EVENT_LABEL: Record<string, string> = { birthday: "Birthday", marriage_anniversary: "Marriage Anniversary" }
+
+const REGISTRATION_URL = "/api/otp-supabase/client-master/registration"
+async function sendJson(method: string, body: object) {
+  const json = await (await fetch(REGISTRATION_URL, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json()
+  if (!json.success) throw new Error(json.error || "Upload failed")
+  return json
+}
+
+// Registration Form of one client: view, upload, replace. Images are compressed first; PDFs go as they are.
+function RegistrationForm({ row, canUpload, onSaved }: { row: any; canUpload: boolean; onSaved: (path: string) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const saved = !!row.registration_attachment
+
+  const upload = async (picked: File) => {
+    setError(null)
+    if (!REGISTRATION_TYPES[picked.type]) return setError("Upload a JPG, PNG, WebP or PDF file")
+    setBusy(true)
+    try {
+      const file = await compressImage(picked)
+      if (file.size > REGISTRATION_MAX_BYTES) throw new Error("The file must be 10 MB or smaller")
+      const { url, path } = await sendJson("POST", { uuid: row.uuid, type: file.type, size: file.size })
+      const put = await fetch(url, { method: "PUT", headers: { "Content-Type": file.type }, body: file })
+      if (!put.ok) throw new Error("The file could not be uploaded, try again")
+      await sendJson("PATCH", { uuid: row.uuid, path })
+      onSaved(path)
+    } catch (e: any) {
+      setError(e.message || "Upload failed")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-md border p-2.5">
+      <div className="min-w-0 flex-1">
+        <h3 className="text-sm font-semibold">Registration Form</h3>
+        <p className="text-xs text-muted-foreground">{saved ? "Uploaded" : "Not uploaded"}{canUpload && ". JPG, PNG, WebP or PDF, up to 10 MB"}</p>
+        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      </div>
+      {saved && (
+        <Button size="sm" variant="outline" className="gap-1.5" asChild>
+          <a href={`${REGISTRATION_URL}?uuid=${row.uuid}`} target="_blank" rel="noreferrer"><Eye className="h-3.5 w-3.5" aria-hidden="true" /> View</a>
+        </Button>
+      )}
+      {canUpload && (
+        <Button size="sm" variant={saved ? "outline" : "default"} className="gap-1.5" asChild>
+          <label className={`cursor-pointer focus-within:ring-2 focus-within:ring-ring ${busy ? "pointer-events-none opacity-60" : ""}`}>
+            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Upload className="h-3.5 w-3.5" aria-hidden="true" />}
+            {busy ? "Uploading..." : saved ? "Replace" : "Upload"}
+            <input
+              type="file"
+              className="sr-only"
+              aria-label={`${saved ? "Replace" : "Upload"} registration form`}
+              accept={Object.keys(REGISTRATION_TYPES).join(",")}
+              disabled={busy}
+              onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) upload(f) }}
+            />
+          </label>
+        </Button>
+      )}
+    </div>
+  )
+}
 
 const HEADERS = [
   { key: "view", label: "View" },
@@ -37,28 +105,41 @@ export default function ClientMasterPage() {
   const [pageSize, setPageSize] = useState(50)
   const [search, setSearch] = useState("")
   const [clientType, setClientType] = useState("all")
+  const [crms, setCrms] = useState<string[]>([]) // empty = all
+  const [ready, setReady] = useState(false)
   const [viewRow, setViewRow] = useState<any>(null)
+  const [canUpload, setCanUpload] = useState(false)
   const [contacts, setContacts] = useState<any[] | null>(null)
   const [contactsError, setContactsError] = useState<string | null>(null)
 
+  // Opened from the dashboard's "registration forms pending" (?registration=pending&crm=...).
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("registration") === "pending") setClientType("registration-pending")
+    setCrms(stageDeepLink().crms)
+    setReady(true)
+  }, [])
+
   const list = useServerHistory({
     url: "/api/otp-supabase/client-master",
-    active: true,
+    active: ready,
     page,
     pageSize,
     search,
-    extra: { clientType },
+    extra: { clientType, crms: crms.join(",") },
   })
+  const crmOptions = list.facets.crms || []
 
   const openView = async (row: any) => {
     setViewRow(row)
     setContacts(null)
     setContactsError(null)
+    setCanUpload(false)
     try {
       const res = await fetch(`/api/otp-supabase/client-master?contactsFor=${encodeURIComponent(row.uuid)}`)
       const json = await res.json()
       if (!json.success) throw new Error(json.error || "Failed to load contacts")
       setContacts(json.data || [])
+      setCanUpload(json.canUpload)
     } catch (e: any) {
       setContactsError(e.message || "Failed to load contacts")
     }
@@ -74,23 +155,32 @@ export default function ClientMasterPage() {
   return (
     <MainLayout fitViewport>
       <div className="flex flex-col flex-1 min-h-0 gap-3">
-        <div className="flex flex-nowrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
           <FilterSearch
             value={search}
             onChange={(v: string) => { setSearch(v); setPage(1) }}
             placeholder="Search by company, GST, contact person or mobile..."
-            className="min-w-0 flex-1"
+            className="min-w-0 basis-full sm:flex-1 sm:basis-0"
           />
+          {crmOptions.length > 1 && (
+            <MultiSelect
+              label="CRMs"
+              options={crmOptions}
+              value={crms.length ? crms : crmOptions}
+              onChange={(v) => { setCrms(v.length === crmOptions.length ? [] : v); setPage(1) }}
+            />
+          )}
           <select
             aria-label="Client Type"
             value={clientType}
             onChange={(e) => { setClientType(e.target.value); setPage(1) }}
-            className="h-9 w-auto min-w-0 max-w-[48%] shrink-0 rounded-md border border-input bg-card px-2 text-sm"
+            className="h-9 w-auto min-w-0 flex-1 sm:flex-none rounded-md border border-input bg-card px-2 text-sm"
           >
             <option value="all">All Client Types</option>
             {CLIENT_TYPES.map((t) => (
               <option key={t} value={t}>{t}</option>
             ))}
+            <option value="registration-pending">New, form pending</option>
           </select>
         </div>
 
@@ -155,7 +245,7 @@ export default function ClientMasterPage() {
           <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle className="break-words">{viewRow?.company_name}</DialogTitle>
-              <DialogDescription>Read-only client details</DialogDescription>
+              <DialogDescription>Client details</DialogDescription>
             </DialogHeader>
             {viewRow && (
               <div className="space-y-4 text-sm">
@@ -183,6 +273,15 @@ export default function ClientMasterPage() {
                     <dd className="whitespace-pre-wrap break-words font-medium">{text(viewRow.billing_address)}</dd>
                   </div>
                 </dl>
+                <RegistrationForm
+                  key={viewRow.uuid}
+                  row={viewRow}
+                  canUpload={canUpload}
+                  onSaved={(path) => {
+                    setViewRow((r: any) => (r?.uuid === viewRow.uuid ? { ...r, registration_attachment: path } : r))
+                    list.reload()
+                  }}
+                />
                 <div>
                   <h3 className="mb-2 text-sm font-semibold">Contact Persons</h3>
                   {contactsError ? (

@@ -251,8 +251,9 @@ export default function OrderDispatchDashboard() {
   }
 
   // The stage page's pending list with this card's filters; undefined when the login can't open that page.
+  const canOpen = (step: string) => user?.role === "admin" || user?.assignedSteps?.some((s) => s === "all" || s === step)
   const pendingLink = ({ step, tab = "pending" }: Pick<Stage, "step" | "tab">, due?: "today" | "overdue") => {
-    if (!(user?.role === "admin" || user?.assignedSteps?.some((s) => s === "all" || s === step))) return undefined
+    if (!canOpen(step)) return undefined
     const qs = new URLSearchParams({ tab, ...(due && { due }) })
     if (crms.length < options.crms.length) crms.forEach((c) => qs.append("crm", c))
     if (locations.length < options.locations.length) locations.forEach((l) => qs.append("location", l))
@@ -261,6 +262,16 @@ export default function OrderDispatchDashboard() {
 
   if (!data && loading) return <MainLayout><LoadingSpinner /></MainLayout>
   if (!data) return <MainLayout><ErrorDisplay error={error || "Failed to load dashboard"} onRetry={() => load()} /></MainLayout>
+
+  // New clients without a Registration Form; opens them in Client Master.
+  const registrationForms = () => {
+    const cls = "flex items-baseline gap-2 text-sm"
+    const body = <><span className="text-2xl font-bold leading-7 tabular-nums">{data.total.registration_pending ?? 0}</span> registration forms pending</>
+    if (!canOpen("client-master")) return <p className={cls}>{body}</p>
+    const qs = new URLSearchParams({ registration: "pending" })
+    if (crms.length < options.crms.length) crms.forEach((c) => qs.append("crm", c))
+    return <Link href={`/client-master?${qs}`} title="Open new clients without a registration form" className={`${cls} ${LINK} -mx-1 px-1`}>{body}</Link>
+  }
 
   const headline = (view: View) => (view === "crm" || view === "accounts") && (
     <p className="flex items-baseline gap-2 text-sm">
@@ -275,7 +286,10 @@ export default function OrderDispatchDashboard() {
       <div className="grid grid-cols-1 gap-px border-b border-border bg-border">
         <div className="flex flex-col gap-3 bg-card p-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
-            {headline(views[0]) || <h2 className="text-base font-semibold">{VIEWS[views[0]].title}</h2>}
+            <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1">
+              {headline(views[0]) || <h2 className="text-base font-semibold">{VIEWS[views[0]].title}</h2>}
+              {views.includes("crm") && registrationForms()}
+            </div>
             <p className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
               Done:
               <span><span className="text-emerald-500" aria-hidden="true">●</span> 80% or more</span>
