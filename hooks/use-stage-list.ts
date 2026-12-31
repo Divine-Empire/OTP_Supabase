@@ -3,6 +3,7 @@
 import { useState, useMemo, useCallback, useEffect } from "react"
 import { filterByAccess, crmNameOptionsFrom } from "@/lib/access"
 import { useServerHistory } from "@/hooks/use-server-history"
+import { useStageFilters } from "@/components/shared/stage-filters"
 import { stageDeepLink } from "@/lib/deep-link"
 
 // Shared list state for the stage pages (Pending / History tabs): search, CRM
@@ -48,6 +49,7 @@ export interface UseStageListOptions<T = any> {
   // Show a "Search: ..." chip next to the filter chips.
   searchChip?: boolean
   stageKey?: string
+  overdueSince?: string // see matchesDue (lib/deep-link.ts)
 }
 
 const matchesSearch = (row: any, cols: ColumnDef[], term: string) => {
@@ -67,14 +69,28 @@ export function useStageList<T extends Record<string, any>>({
   extraFilters = [],
   searchChip = false,
   stageKey,
+  overdueSince,
 }: UseStageListOptions<T>) {
-  const [currentTab, setCurrentTab] = useState<string>(() => stageDeepLink().tab || "pending")
-  const [searchTerm, setSearchTermRaw] = useState(() => stageDeepLink().q)
+  const [currentTab, setCurrentTab] = useState("pending")
+  const [searchTerm, setSearchTermRaw] = useState("")
   const [crmNameFilter, setCrmNameFilterRaw] = useState("all")
   const [extraValues, setExtraValues] = useState<Record<string, string>>(() =>
     Object.fromEntries(extraFilters.map((f) => [f.key, "all"]))
   )
   const [historyPage, setHistoryPage] = useState(1)
+  // Dashboard-card filters; pages without the Filters dialog leave them empty (= no filter).
+  const stageFilters = useStageFilters(currentUser, currentTab === "history", overdueSince)
+  const historyCrm = stageFilters.historyCrm !== "all" ? stageFilters.historyCrm : crmNameFilter
+
+  useEffect(() => {
+    // Read here, not in useState: during an in-app navigation the first render still sees the previous page's URL.
+    const link = stageDeepLink()
+    setSearchTermRaw(link.q)
+    setCurrentTab(link.tab || "pending")
+    stageFilters.set({ due: link.due, crms: link.crms, locations: link.locations })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  useEffect(() => setHistoryPage(1), [stageFilters.historyCrm])
   const [historyPageSize, setHistoryPageSize] = useState(defaultPageSize)
 
   const getStageName = useCallback(() => {
@@ -190,7 +206,7 @@ export function useStageList<T extends Record<string, any>>({
     page: historyPage,
     pageSize: historyPageSize,
     search: searchTerm,
-    crmName: crmNameFilter,
+    crmName: historyCrm,
     extra: extraValues,
   })
   const serverRows = sh.rows
@@ -239,8 +255,8 @@ export function useStageList<T extends Record<string, any>>({
 
   // Urgent orders first (stable sort keeps the existing order inside each group); rows without a priority field are unaffected.
   const filteredPendingRows = useMemo(
-    () => [...applyFilters(pendingRows, pendingColumns)].sort((a: any, b: any) => Number(b.priority === "urgent") - Number(a.priority === "urgent")),
-    [applyFilters, pendingRows, pendingColumns]
+    () => applyFilters(pendingRows, pendingColumns).filter(stageFilters.matches).sort((a: any, b: any) => Number(b.priority === "urgent") - Number(a.priority === "urgent")),
+    [applyFilters, pendingRows, pendingColumns, stageFilters.matches]
   )
   // Server-paged History arrives already filtered and paged; client-side History is filtered here.
   const filteredHistoryRows = useMemo(
@@ -280,16 +296,17 @@ export function useStageList<T extends Record<string, any>>({
         chips.push({ key: f.key, label: `${f.label}: ${v}`, onRemove: () => setExtraFilter(f.key, "all") })
       }
     }
-    return chips
+    return [...chips, ...stageFilters.chips]
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchChip, searchTerm, crmNameFilter, extraValues, setExtraFilter])
+  }, [searchChip, searchTerm, crmNameFilter, extraValues, setExtraFilter, stageFilters])
 
   const handleClearAllFilters = useCallback(() => {
     setSearchTerm("")
     setCrmNameFilter("all")
     setExtraValues(Object.fromEntries(extraFilters.map((f) => [f.key, "all"])))
+    stageFilters.clear()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [stageFilters.isHistory])
 
   // Column Visibility panel for whichever tab is active. "Hide all" keeps the
   // Pending Actions column (the only way to open a row); History hides all.
@@ -357,6 +374,7 @@ export function useStageList<T extends Record<string, any>>({
     crmNameFilter,
     setCrmNameFilter,
     crmNameOptions,
+    stageFilters,
     extraValues,
     setExtraFilter,
     extraOptions,

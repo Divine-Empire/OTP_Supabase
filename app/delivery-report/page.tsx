@@ -13,14 +13,16 @@ import { useStageList } from "@/hooks/use-stage-list"
 import { useAuth } from "@/components/auth-provider"
 import { mapDeliveryReportPendingRowToUI, mapDeliveryReportHistoryRowToUI } from "@/lib/otp-utils"
 import { MobileRecordCard } from "@/components/mobile-record-card"
-import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge } from "@/components/shared"
+import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge, StageFiltersDialog } from "@/components/shared"
 import { toast } from "sonner"
 import { plannedActualFirst } from "@/lib/stage-columns"
+
+const DEFAULT_HIDDEN_COLUMNS = new Set(["timestamp"])
 
 // Column definitions for Pending tab
 const pendingColumns = plannedActualFirst([
   { key: "actions", label: "Actions", searchable: false },
-  { key: "timestamp", label: "Timestamp", searchable: true },
+  { key: "timestamp", label: "Order Received", searchable: true },
   { key: "orderNo", label: "Order No.", searchable: true },
   { key: "quotationNo", label: "Quotation No.", searchable: true },
   { key: "companyName", label: "Company Name", searchable: true },
@@ -67,9 +69,8 @@ export default function DeliveryReportPage() {
     tabs,
     searchTerm,
     setSearchTerm,
-    crmNameFilter,
-    setCrmNameFilter,
     crmNameOptions,
+    stageFilters,
     activeChips,
     handleClearAllFilters,
     historyPage,
@@ -88,7 +89,10 @@ export default function DeliveryReportPage() {
     pendingColumns,
     historyColumns,
     currentUser,
+    defaultHiddenColumns: DEFAULT_HIDDEN_COLUMNS,
+    stageKey: "delivery-report",
     searchChip: true,
+    overdueSince: "2026-12-01", // older reports were never filed; same start as the dashboard (Database/114)
   })
   // History is fetched a page at a time by the hook; these keep the page's older names.
   const processedOrders = history.rows
@@ -276,25 +280,7 @@ export default function DeliveryReportPage() {
             placeholder="Search order no, company, contact, quotation, invoice..."
             className="min-w-[220px] flex-1"
           />
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="w-[180px]">
-              <Select value={crmNameFilter} onValueChange={setCrmNameFilter}>
-                <SelectTrigger className="h-9 text-xs border-input bg-card">
-                  <SelectValue placeholder="All CRM Names" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all" className="text-xs">
-                    All CRM Names
-                  </SelectItem>
-                  {crmNameOptions.map((name) => (
-                    <SelectItem key={name} value={name} className="text-xs">
-                      {name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
+          <StageFiltersDialog filters={stageFilters} crmNames={crmNameOptions} results={currentTab === "history" ? historyTotal : activeRows.length} />
           <Button
             onClick={handleRefresh}
             variant="outline"

@@ -543,7 +543,7 @@ export function mapPreInvoiceRowToUI(row: any): any {
     orderId: order.id || row.order_id,
     orderNo: order.order_no || "",
     quotationNo: row.quotation_number || order.quotation_number || "",
-    timestamp: formatDateTime(row.created_at),
+    timestamp: formatDateTime(order.created_at),
     companyName: order.company_name || "",
     crmName: order.crm_name || "",
     orderLocation: order.order_location || "",
@@ -586,10 +586,10 @@ export function mapPreInvoiceRowToUI(row: any): any {
     paymentAttachmentUrl: row.payment_attachment_url || "",
     srnAttachmentUrl: row.srn_attachment_url || "",
     remarks: row.remarks || "",
-    // No fixed planned date exists for Pre-Invoice (created immediately as
-    // pending by Check Inventory/Material Received — see Database/33_otp_stage_tat.sql).
-    planned: "",
-    actual: row.status === "invoiced" ? formatDateTime(row.updated_at) : "",
+    // No planned date is stored: a wave is due the day it reaches Pre-Invoice (same as the dashboard, Database/114).
+    plannedAt: row.created_at,
+    planned: formatDateTime(row.created_at),
+    actual: formatDateTime(row.invoiced_at),
 
     // History-only: this wave's qty reductions (see Database/55_otp_released_stock.sql)
     // — a durable trail of why this queue row shipped less than Check
@@ -1088,7 +1088,7 @@ export function mapDeliveryReportPendingRowToUI(row: any): any {
     orderId: order.id || row.order_id,
     orderNo: order.order_no || "",
     quotationNo: order.quotation_number || "",
-    timestamp: formatDateTime(row.created_at),
+    timestamp: formatDateTime(order.created_at),
     companyName: order.company_name || "",
     crmName: order.crm_name || "",
     orderLocation: order.order_location || "",
@@ -1100,6 +1100,7 @@ export function mapDeliveryReportPendingRowToUI(row: any): any {
     transporterName: row.transporter_name || "",
     receivingCopyUrl: row.receiving_copy_url || "",
     biltyNumber: row.reference_no || "",
+    plannedAt: row.delivery_report_planned,
     planned: formatDateTime(row.delivery_report_planned),
     items: (makeInvoice.items || []).map((it: any) => ({ name: it.item_name, qty: it.qty, itemCode: it.item_code })),
     rawItems: makeInvoice.items || [],
@@ -1122,7 +1123,7 @@ export function mapDeliveryReportHistoryRowToUI(row: any): any {
     orderId: order.id || row.order_id,
     orderNo: order.order_no || "",
     quotationNo: order.quotation_number || "",
-    timestamp: formatDateTime(row.created_at),
+    timestamp: formatDateTime(order.created_at),
     companyName: order.company_name || "",
     crmName: order.crm_name || "",
     orderLocation: order.order_location || "",
@@ -1138,7 +1139,8 @@ export function mapDeliveryReportHistoryRowToUI(row: any): any {
     sitePersonName: row.site_person_name || "",
     clientContactNumber: row.contact_number || "",
     createdBy: row.created_by || "",
-    planned: formatDateTime(packagingTransport.delivery_report_planned),
+    // the history view still sends this under its name from before Database/107
+    planned: formatDateTime(packagingTransport.client_confirmation_planned),
     actual: formatDateTime(row.created_at),
 
     items: (makeInvoice.items || []).map((it: any) => ({ name: it.item_name, qty: it.qty, itemCode: it.item_code })),

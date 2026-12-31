@@ -19,8 +19,8 @@ const STAGES: { key: string; title: string; note: string; step?: string; tab?: s
   { key: "accept", title: "Order Acceptable", note: "Orders accepted out of planned", step: "order-acceptable" },
   { key: "indent", title: "Indent Generation", note: "Indents raised or rejected", step: "indent-creation" },
   { key: "recv", title: "Material Receiving", note: "Orders received out of planned", step: "indent-creation", tab: "material-received" },
-  { key: "preinv", title: "Pre-Invoice", note: "Pre-Invoices submitted out of received" },
-  { key: "deliv", title: "Orders Delivered", note: "Reports filed (overdue since 1 Dec)" },
+  { key: "preinv", title: "Pre-Invoice", note: "Pre-Invoices submitted out of received", step: "pre-invoice" },
+  { key: "deliv", title: "Orders Delivered", note: "Reports filed (overdue since 1 Dec)", step: "delivery-report" },
 ]
 const pair = (m: Counts, key: string): Pair => [m[`${key}_done`] ?? 0, m[`${key}_target`] ?? 0]
 

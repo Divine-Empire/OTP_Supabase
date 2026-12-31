@@ -20,12 +20,13 @@ export type Due = "all" | "today" | "overdue"
 const istDay = (d: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(d)
 
 // Same split as the dashboard (Database/114): planned on today's IST date, or on an earlier one.
-export function matchesDue(planned: string | null | undefined, due: Due): boolean {
+// overdueSince (YYYY-MM-DD): work planned before that day never counts as overdue.
+export function matchesDue(planned: string | null | undefined, due: Due, overdueSince = ""): boolean {
   if (due === "all") return true
   if (!planned) return false
   const day = istDay(new Date(planned))
   const today = istDay(new Date())
-  return due === "today" ? day === today : day < today
+  return due === "today" ? day === today : day < today && day >= overdueSince
 }
 
 // Dashboard rule for a picked CRM / location: nothing picked = all, and a row without a value always counts.

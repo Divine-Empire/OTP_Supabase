@@ -17,15 +17,17 @@ import { mapPreInvoiceRowToUI } from "@/lib/otp-utils"
 import { invalidateSidebarPendingCounts } from "@/components/layout/sidebar"
 import { EditCalibrationDialog } from "./edit-calibration-dialog"
 import { MobileRecordCard } from "@/components/mobile-record-card"
-import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge } from "@/components/shared"
+import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge, StageFiltersDialog } from "@/components/shared"
 import { toast } from "sonner"
 import { plannedActualFirst } from "@/lib/stage-columns"
+
+const DEFAULT_HIDDEN_COLUMNS = new Set(["timestamp"])
 
 // Column definitions for Pending tab
 const pendingColumns = plannedActualFirst([
   { key: "actions", label: "Actions", searchable: false },
   { key: "editStatus", label: "Status", searchable: true },
-  { key: "timestamp", label: "Timestamp", searchable: true },
+  { key: "timestamp", label: "Order Received", searchable: true },
   { key: "orderNo", label: "Order No.", searchable: true },
   { key: "quotationNo", label: "Quotation No.", searchable: true },
   { key: "companyName", label: "Company Name", searchable: true },
@@ -37,7 +39,7 @@ const pendingColumns = plannedActualFirst([
   { key: "pendingQty", label: "Pending Qty", searchable: true },
   { key: "itemList", label: "Item List", searchable: false },
   { key: "accessories", label: "Accessories", searchable: true },
-  { key: "planned", label: "Planned", searchable: false },
+  { key: "planned", label: "Planned", searchable: true },
 ])
 
 // Column definitions for History tab
@@ -159,9 +161,8 @@ export default function PreInvoicePage() {
     tabs,
     searchTerm,
     setSearchTerm,
-    crmNameFilter,
-    setCrmNameFilter,
     crmNameOptions,
+    stageFilters,
     activeChips,
     handleClearAllFilters,
     filteredPendingRows: filteredOrders,
@@ -181,6 +182,8 @@ export default function PreInvoicePage() {
     pendingColumns,
     historyColumns,
     currentUser,
+    defaultHiddenColumns: DEFAULT_HIDDEN_COLUMNS,
+    stageKey: "pre-invoice",
   })
   // History is fetched a page at a time by the hook; these keep the page's older names.
   const processedOrders = history.rows
@@ -641,7 +644,7 @@ export default function PreInvoicePage() {
   return (
     <MainLayout fitViewport>
       <div className="flex flex-col flex-1 min-h-0 gap-3">
-        {/* One toolbar row (tabs, search, CRM filter, actions); the table below fills the rest of the
+        {/* One toolbar row (tabs, search, filters, actions); the table below fills the rest of the
             screen and scrolls inside its own card, so the page itself never scrolls. */}
         <div className="flex flex-wrap items-center gap-2">
           <StatusTabs
@@ -656,23 +659,7 @@ export default function PreInvoicePage() {
             placeholder="Search order no, company, contact, quotation..."
             className="min-w-[220px] flex-1"
           />
-          <div className="w-[180px]">
-            <Select value={crmNameFilter} onValueChange={setCrmNameFilter}>
-              <SelectTrigger className="h-9 text-xs border-input bg-card">
-                <SelectValue placeholder="All CRM Names" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all" className="text-xs">
-                  All CRM Names
-                </SelectItem>
-                {crmNameOptions.map((name) => (
-                  <SelectItem key={name} value={name} className="text-xs">
-                    {name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          <StageFiltersDialog filters={stageFilters} crmNames={crmNameOptions} results={currentTab === "history" ? historyTotal : activeRows.length} />
         {currentTab === "pending" && selectedWaveRows.length >= 2 && (
           <Button
             onClick={handleProcessSelected}

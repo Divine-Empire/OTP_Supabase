@@ -15,13 +15,13 @@ interface Values { due: Due; crms: string[]; locations: string[]; historyCrm: st
 
 // Filters of a stage page the dashboard cards link to. Pending tabs: due / CRMs / locations by the dashboard's
 // own rules ([] = all). History is server-paged and takes one CRM.
-export function useStageFilters(user: AccessUser | null | undefined, isHistory: boolean) {
+export function useStageFilters(user: AccessUser | null | undefined, isHistory: boolean, overdueSince?: string) {
   const [values, setValues] = useState<Values>({ due: "all", crms: [], locations: [], historyCrm: "all" })
   const { due, crms, locations, historyCrm } = values
   const set = useCallback((patch: Partial<Values>) => setValues((prev) => ({ ...prev, ...patch })), [])
   const matches = useCallback(
-    (row: any) => matchesDue(row.plannedAt, due) && matchesPick(row.crmName, crms) && matchesPick(row.orderLocation, locations),
-    [due, crms, locations]
+    (row: any) => matchesDue(row.plannedAt, due, overdueSince) && matchesPick(row.crmName, crms) && matchesPick(row.orderLocation, locations),
+    [due, crms, locations, overdueSince]
   )
   const chips: { key: string; label: string; onRemove: () => void }[] = []
   if (isHistory) {
