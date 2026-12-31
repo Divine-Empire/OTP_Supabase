@@ -30,7 +30,7 @@ export function MetricCard({
     <div className="relative overflow-hidden rounded-lg border border-border bg-card p-4 shadow-xs">
       <span className={`absolute inset-y-0 left-0 w-1 ${t.bar}`} aria-hidden="true" />
       <div className="ml-1 flex items-start justify-between gap-3">
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <p className="text-sm font-medium text-muted-foreground">{title}</p>
           <p className="mt-1 text-2xl font-bold leading-8 tabular-nums text-foreground">{value}</p>
           {subtitle && <p className="mt-1 text-xs text-muted-foreground">{subtitle}</p>}

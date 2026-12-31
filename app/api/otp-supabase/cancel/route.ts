@@ -114,19 +114,18 @@ export async function GET(request: Request) {
     // 5. Indent Creation — an otp_indent_creation row still awaiting its
     // Material Received answer, OR outstanding otp_check_inventory_shortage
     // ledger rows (a repeat shortage looping back through Packing List).
-    const { data: indentRow } = await supabase
+    const { data: indentRows } = await supabase
       .from("otp_indent_creation")
       .select("items")
       .eq("order_id", order.id)
       .is("material_received", null)
-      .maybeSingle()
     const { data: shortageRows } = await supabase
       .from("otp_check_inventory_shortage")
       .select("item_name, shortage_qty")
       .eq("order_id", order.id)
       .eq("status", "pending")
 
-    const indentItems = (indentRow?.items || []).map((it: any) => ({ name: it.item_name, qty: it.qty }))
+    const indentItems = (indentRows || []).flatMap((r: any) => r.items || []).map((it: any) => ({ name: it.item_name, qty: it.qty }))
     const shortageItems = (shortageRows || []).map((r: any) => ({ name: r.item_name, qty: r.shortage_qty }))
     if (indentItems.length > 0 || shortageItems.length > 0) {
       pendingStages.push({
@@ -295,7 +294,15 @@ export async function POST(request: Request) {
           break
         }
         case "indent_creation": {
-          await supabase.from("otp_check_inventory_shortage").update({ status: "resolved" }).eq("order_id", order.id).eq("status", "pending")
+          // 'cancelled' (not 'resolved'): the qty stays accounted for, so Packing List does not ask for it again (Database/115).
+          const { error: indentError } = await supabase
+            .from("otp_indent_creation")
+            .update({ material_received: "Cancelled", material_received_by: actorName, material_received_at: new Date().toISOString() })
+            .eq("order_id", order.id)
+            .is("material_received", null)
+          if (indentError) throw indentError
+          const { error: ledgerError } = await supabase.from("otp_check_inventory_shortage").update({ status: "cancelled" }).eq("order_id", order.id).eq("status", "pending")
+          if (ledgerError) throw ledgerError
           break
         }
         case "pre_invoice": {

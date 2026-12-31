@@ -10,24 +10,38 @@ import { MetricCard, type MetricTone } from "@/components/dashboard/metrics-card
 import { MultiSelect } from "@/components/dashboard/multi-select"
 import { MainLayout } from "@/components/layout/main-layout"
 
-// done / target per card (done may exceed target: it counts everything finished today). `done` only = plain count.
+// `stage` = key prefix of otp_dashboard_crm: today's x/y on the left, pending overdue x/y on the right.
 type Counts = Record<string, number>
-const CARDS: { title: string; subtitle: string; tone: MetricTone; done: string; target?: string }[] = [
-  { title: "Today's Orders", subtitle: "Orders created today", tone: "brand", done: "orders" },
-  { title: "Order Acceptable", subtitle: "Accepted today / planned today", tone: "info", done: "accept_done", target: "accept_target" },
-  { title: "Indent Generation", subtitle: "Indents raised today / due today", tone: "warning", done: "indent_done", target: "indent_target" },
-  { title: "Material Receiving", subtitle: "Received today / due today", tone: "lime", done: "recv_done", target: "recv_target" },
-  { title: "Orders Delivered", subtitle: "Delivery reports filed today / due today", tone: "success", done: "deliv_done", target: "deliv_target" },
+const CARDS: { title: string; subtitle: string; tone: MetricTone; stage?: string }[] = [
+  { title: "Today's Orders", subtitle: "Orders created today", tone: "brand" },
+  { title: "Order Acceptable", subtitle: "Accepted / planned", tone: "info", stage: "accept" },
+  { title: "Indent Generation", subtitle: "Indents raised or rejected / planned", tone: "warning", stage: "indent" },
+  { title: "Material Receiving", subtitle: "Received / planned", tone: "lime", stage: "recv" },
+  { title: "Orders Delivered", subtitle: "Delivery reports filed / planned", tone: "success", stage: "deliv" },
 ]
+const pair = (m: Counts, key: string) => [m[`${key}_done`] ?? 0, m[`${key}_target`] ?? 0] as const
 
-// Progress ring in the card's icon slot; full at done >= target.
+// Progress ring; full at done >= target.
 function Ring({ done, target }: { done: number; target: number }) {
   const r = 16, c = 2 * Math.PI * r, p = target > 0 ? Math.min(done / target, 1) : done > 0 ? 1 : 0
   return (
-    <svg viewBox="0 0 40 40" className="h-10 w-10 -rotate-90" aria-hidden="true">
+    <svg viewBox="0 0 40 40" className="h-10 w-10 shrink-0 -rotate-90" aria-hidden="true">
       <circle cx="20" cy="20" r={r} fill="none" strokeWidth="4" className="stroke-muted" />
       <circle cx="20" cy="20" r={r} fill="none" strokeWidth="4" strokeLinecap="round" className="stroke-current" strokeDasharray={c} strokeDashoffset={c * (1 - p)} />
     </svg>
+  )
+}
+
+// Spans, not divs: this renders inside MetricCard's <p>.
+function Half({ label, counts: [x, y], className }: { label: string; counts: readonly [number, number]; className: string }) {
+  return (
+    <span className={`flex items-center gap-2 ${className}`}>
+      <Ring done={x} target={y} />
+      <span>
+        <span className="block text-xs font-medium leading-4 text-muted-foreground">{label}</span>
+        <span className="block text-xl leading-6 text-foreground">{x}/{y}</span>
+      </span>
+    </span>
   )
 }
 
@@ -92,23 +106,32 @@ export default function OrderDispatchDashboard() {
           </div>
 
           <div className={`grid gap-4 sm:grid-cols-2 lg:grid-cols-3 transition-opacity ${loading ? "opacity-60" : ""}`}>
-            {CARDS.map(({ done, target, ...c }) => {
-              const x = data.total[done] ?? 0, y = target ? data.total[target] ?? 0 : 0
-              return <MetricCard key={done} {...c} value={target ? `${x}/${y}` : x} icon={target ? <Ring done={x} target={y} /> : undefined} />
-            })}
+            {CARDS.map(({ stage, ...c }) => (
+              <MetricCard key={c.title} {...c} value={stage ? (
+                <span className="grid grid-cols-2 divide-x divide-border">
+                  <Half label="Today" counts={pair(data.total, stage)} className="text-primary" />
+                  <Half label="Overdue" counts={pair(data.total, `${stage}_od`)} className="pl-3 text-destructive" />
+                </span>
+              ) : data.total.orders ?? 0} />
+            ))}
           </div>
 
           {Object.keys(data.byCrm).length > 1 && (
             <div className={`overflow-x-auto rounded-lg border border-border bg-card transition-opacity ${loading ? "opacity-60" : ""}`}>
               <table className="w-full text-sm tabular-nums">
                 <thead className="text-left text-muted-foreground">
-                  <tr><th className="p-3 font-medium">CRM</th>{CARDS.map((c) => <th key={c.done} className="p-3 font-medium">{c.title}</th>)}</tr>
+                  <tr><th className="p-3 font-medium">CRM</th>{CARDS.map((c) => <th key={c.title} className="p-3 font-medium">{c.title}</th>)}</tr>
                 </thead>
                 <tbody>
                   {Object.entries(data.byCrm).sort(([a], [b]) => a.localeCompare(b)).map(([crm, m]) => (
                     <tr key={crm} className="border-t border-border">
                       <td className="p-3 font-medium">{crm || "No CRM"}</td>
-                      {CARDS.map((c) => <td key={c.done} className="p-3">{c.target ? `${m[c.done] ?? 0}/${m[c.target] ?? 0}` : m[c.done] ?? 0}</td>)}
+                      {CARDS.map(({ title, stage }) => (
+                        <td key={title} className="p-3">
+                          {stage ? pair(m, stage).join("/") : m.orders ?? 0}
+                          {stage && <span className="block text-xs text-muted-foreground">Overdue {pair(m, `${stage}_od`).join("/")}</span>}
+                        </td>
+                      ))}
                     </tr>
                   ))}
                 </tbody>

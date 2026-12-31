@@ -37,7 +37,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: "Indent record not found" }, { status: 404 })
     }
 
-    const { error: updateError } = await supabase
+    // Only an open row: a stale page must not reopen an indent that was cancelled or already answered.
+    const { data: updated, error: updateError } = await supabase
       .from("otp_indent_creation")
       .update({
         material_received: materialReceived,
@@ -45,7 +46,12 @@ export async function POST(request: Request) {
         material_received_at: new Date().toISOString(),
       })
       .eq("id", indentId)
+      .is("material_received", null)
+      .select("id")
     if (updateError) throw updateError
+    if (!updated?.length) {
+      return NextResponse.json({ success: false, error: "This indent is already closed or cancelled. Refresh the page." }, { status: 409 })
+    }
 
     const items = (indentRow.items || []) as { item_code: string; item_name: string; qty: number }[]
     if (items.length > 0) {

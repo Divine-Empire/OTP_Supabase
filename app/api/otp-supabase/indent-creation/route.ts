@@ -12,7 +12,7 @@ import { createTimer } from "@/lib/server-timing"
 //
 //   Pending            : indent_created_at IS NULL AND material_received IS NULL
 //   Material Received  : indent_created_at IS NOT NULL AND material_received IS NULL
-//   History            : material_received IS NOT NULL ('Yes', 'No' or 'Rejected')
+//   History            : material_received IS NOT NULL ('Yes', 'No', 'Rejected', or 'Cancelled' by Order Cancel)
 //
 // An order can get more than one row, one per item name's first-time
 // shortage — see packing-list/route.ts. Reaching History via Yes/No queues

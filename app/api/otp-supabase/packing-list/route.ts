@@ -151,7 +151,7 @@ async function fetchOpenReleasedStockByName(
 // Per-item reconciliation: how much of each of this order's items has
 // Packing List EVER accounted for so far (queued to Pre-Invoice across
 // every past wave, sitting as outstanding shortage in the ledger, or
-// sitting in a still-open Indent Creation row), compared against the
+// sitting in a still-open Indent Creation row, or cancelled at that stage), compared against the
 // order's LIVE item list right now. A quotation can be edited in
 // Lead-To-Order even after order conversion (the Enquiry Tracker History
 // edit modal has no is_order_received_status guard — see
@@ -211,10 +211,10 @@ async function loadAccounted(supabase: ReturnType<typeof getSupabaseAdmin>, orde
     const [queues, ledgers, indents, releases] = await Promise.all([
       fetchAll(() => supabase.from("otp_pre_invoice_queue").select("id, order_id, items").in("order_id", chunk).order("id")),
       fetchAll(() =>
-        supabase.from("otp_check_inventory_shortage").select("id, order_id, item_name, shortage_qty").in("order_id", chunk).eq("status", "pending").order("id")
+        supabase.from("otp_check_inventory_shortage").select("id, order_id, item_name, shortage_qty").in("order_id", chunk).in("status", ["pending", "cancelled"]).order("id")
       ),
       fetchAll(() =>
-        supabase.from("otp_indent_creation").select("id, order_id, items").in("order_id", chunk).is("material_received", null).order("id")
+        supabase.from("otp_indent_creation").select("id, order_id, items").in("order_id", chunk).or("material_received.is.null,material_received.eq.Cancelled").order("id")
       ),
       // Qty freed by a CRM edit request and not yet taken by another order still counts as accounted for its source order (see diffsFor).
       fetchAll(() =>

@@ -555,7 +555,7 @@ export default function IndentCreationPage() {
         )
       case "materialReceived":
         return value ? (
-          <StatusBadge tone={value === "Yes" ? "success" : value === "Rejected" ? "danger" : "warning"}>
+          <StatusBadge tone={value === "Yes" ? "success" : value === "Rejected" || value === "Cancelled" ? "danger" : "warning"}>
             {value}
           </StatusBadge>
         ) : (
