@@ -359,9 +359,6 @@ export default function CheckInventoryPage() {
   const stagedRowsRef = useRef<ScanRow[]>([])
   const scanRowsRef = useRef<ScanRow[]>([])
   const scanQueueRef = useRef<Promise<void>>(Promise.resolve())
-  // Only one camera at a time: bumping a signal stops that scanner.
-  const [itemStopSignal, setItemStopSignal] = useState(0)
-  const [accessoryStopSignal, setAccessoryStopSignal] = useState(0)
   const [accessoryScanRows, setAccessoryScanRows] = useState<AccessoryScanRow[]>([])
   const [accessoryScannerError, setAccessoryScannerError] = useState<string | null>(null)
   const [compareItems, setCompareItems] = useState<CompareItem[]>([])
@@ -1943,10 +1940,6 @@ export default function CheckInventoryPage() {
                       autoStart
                       onScan={handleQrScan}
                       onError={setScannerError}
-                      stopSignal={itemStopSignal}
-                      onActiveChange={(a) => {
-                        if (a) setAccessoryStopSignal((n) => n + 1)
-                      }}
                     />
                     <Button
                       type="button" 
@@ -2107,7 +2100,7 @@ export default function CheckInventoryPage() {
                     <Label>Scanned Items ({scanRows.length})</Label>
                     {scanRows.length === 0 ? (
                       <p className="text-sm text-muted-foreground">
-                        No items scanned yet. Point the camera at each item&apos;s QR label.
+                        No items scanned yet. Scan each item&apos;s QR label.
                       </p>
                     ) : (
                       <div className="border rounded-lg divide-y">
@@ -2166,10 +2159,6 @@ export default function CheckInventoryPage() {
                         onScan={handleAccessoryQrScan}
                         onError={setAccessoryScannerError}
                         label="Scan Accessory QR"
-                        stopSignal={accessoryStopSignal}
-                        onActiveChange={(a) => {
-                          if (a) setItemStopSignal((n) => n + 1)
-                        }}
                       />
                       <Button 
                         type="button" 
@@ -2247,7 +2236,7 @@ export default function CheckInventoryPage() {
                       <Label>Scanned Accessories ({accessoryScanRows.length})</Label>
                       {accessoryScanRows.length === 0 ? (
                         <p className="text-sm text-muted-foreground">
-                          No accessories scanned yet. Point the camera at each accessory&apos;s QR label.
+                          No accessories scanned yet. Scan each accessory&apos;s QR label.
                         </p>
                       ) : (
                         <div className="border rounded-lg divide-y">
