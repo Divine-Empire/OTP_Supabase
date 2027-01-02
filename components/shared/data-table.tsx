@@ -28,7 +28,8 @@ export interface DataTableProps<T> {
   emptyDescription?: string;
   emptyAction?: React.ReactNode;
   // Pagination Props
-  simpleFooter?: boolean;
+  /** Record count only. "desktop": hidden on phones, where the page already shows the count. */
+  simpleFooter?: boolean | "desktop";
   currentPage?: number;
   totalPages?: number;
   itemsPerPage?: number;
@@ -169,7 +170,7 @@ export function DataTable<T>({
       </div>
 
       {/* Unified Pagination & Status Footer */}
-      <div className="flex flex-col gap-2 border-t border-border bg-card px-3.5 py-2 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between shrink-0">
+      <div className={`${simpleFooter === "desktop" ? "max-md:hidden " : ""}flex flex-col gap-2 border-t border-border bg-card px-3.5 py-2 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between shrink-0`}>
         {simpleFooter ? (
           <span className="whitespace-nowrap tabular-nums font-medium" aria-live="polite">
             {actualTotal} {actualTotal === 1 ? "record" : "records"}

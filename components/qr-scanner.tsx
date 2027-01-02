@@ -38,7 +38,16 @@ export function parseItemQr(raw: string): ScannedQrItem | null {
   return { itemName, itemCode, serialNo }
 }
 
-// Camera-based QR scanner.
+const CAMERA_KEY = "qrCameraId" // the camera last picked on this device
+
+// Android Chrome labels read "camera2 0, facing back"; a camera that names no side (e.g. a top one) is shown by number.
+function cameraNames(cams: MediaDeviceInfo[]): string[] {
+  const side = cams.map((c, i) => (/front|user/i.test(c.label) ? "Front" : /back|rear|environment/i.test(c.label) ? "Rear" : /\btop\b/i.test(c.label) ? "Top" : `Camera ${i + 1}`))
+  return side.map((n, i) => (side.filter((x) => x === n).length > 1 ? `${n} ${side.slice(0, i + 1).filter((x) => x === n).length}` : n))
+}
+
+// Camera-based QR scanner. On a device with several cameras a button per camera
+// shows under the preview; the picked one is used again next time.
 //  - default (single-shot): clicking the button opens the camera, and the
 //    moment a QR decodes it calls onScan(raw) once and closes the camera.
 //  - continuous: the camera stays open after each decode (same QR is ignored
@@ -77,11 +86,14 @@ export function QrScanner({
   const [active, setActive] = useState(false)
   const [starting, setStarting] = useState(false)
 
-  const stop = async () => {
+  // A camera can only be stopped once it has started, so a start that was cancelled or replaced meanwhile closes itself.
+  const runRef = useRef(0)
+  const [cameras, setCameras] = useState<MediaDeviceInfo[]>([])
+  const [cameraId, setCameraId] = useState("")
+
+  const release = async () => {
     const instance = scannerRef.current
     scannerRef.current = null
-    if (mountedRef.current) setActive(false)
-    onActiveChangeRef.current?.(false)
     if (instance) {
       try {
         await instance.stop()
@@ -92,7 +104,19 @@ export function QrScanner({
     }
   }
 
-  const start = async () => {
+  const stop = async () => {
+    runRef.current++
+    if (mountedRef.current) {
+      setActive(false)
+      setStarting(false)
+    }
+    onActiveChangeRef.current?.(false)
+    await release()
+  }
+
+  // picked: the camera the user tapped. Without it: the remembered camera, else the rear one.
+  const start = async (picked?: string) => {
+    const run = ++runRef.current
     setStarting(true)
     capturedRef.current = false
     lastRef.current = { text: "", at: 0 }
@@ -101,12 +125,12 @@ export function QrScanner({
     // active, then start the camera; roll back to hidden if start() fails.
     setActive(true)
     onActiveChangeRef.current?.(true)
-    try {
+    const open = async (camera: string | { facingMode: string }) => {
       const { Html5Qrcode } = await import("html5-qrcode")
+      if (run !== runRef.current) return
       const instance = new Html5Qrcode(containerId)
-      scannerRef.current = instance
       await instance.start(
-        { facingMode: "environment" },
+        camera,
         { fps: 10, qrbox: { width: 200, height: 200 } },
         (decodedText: string) => {
           if (continuous) {
@@ -129,15 +153,34 @@ export function QrScanner({
           // per-frame decode misses are normal while aiming the camera — ignored
         }
       )
-      if (!mountedRef.current) await stop()
+      if (run !== runRef.current) {
+        await instance.stop()
+        instance.clear()
+        return
+      }
+      scannerRef.current = instance
+      setCameraId(instance.getRunningTrackSettings().deviceId || "")
+      // Camera names are only readable once permission is given, i.e. from here on.
+      setCameras((await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput"))
+    }
+    try {
+      await release() // phones cannot open a second camera while one is running
+      const saved = localStorage.getItem(CAMERA_KEY)
+      const rear = { facingMode: "environment" }
+      if (picked) {
+        await open(picked)
+        if (run === runRef.current) localStorage.setItem(CAMERA_KEY, picked)
+      } else if (saved) {
+        await open(saved).catch(() => open(rear)) // the remembered camera may be unplugged or renamed
+      } else await open(rear)
     } catch (err: any) {
+      if (run !== runRef.current) return
       console.error("Failed to start QR scanner:", err)
       onError?.(err?.message || "Could not access the camera. Check camera permissions.")
-      scannerRef.current = null
-      if (mountedRef.current) setActive(false)
+      setActive(false)
       onActiveChangeRef.current?.(false)
     } finally {
-      if (mountedRef.current) setStarting(false)
+      if (run === runRef.current) setStarting(false)
     }
   }
 
@@ -155,12 +198,12 @@ export function QrScanner({
 
   useEffect(() => {
     if (stopSignal === undefined) return
-    if (scannerRef.current) void stop()
+    if (active) void stop()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stopSignal])
 
   return (
-    <div className={active ? (continuous ? "w-full" : "space-y-2") : ""}>
+    <div className={active ? (continuous ? "w-full" : "w-full space-y-2") : ""}>
       <div className={active && continuous ? "relative w-full max-w-[480px]" : "contents"}>
         <div
           id={containerId}
@@ -184,8 +227,25 @@ export function QrScanner({
           </Button>
         )}
       </div>
+      {active && cameras.length > 1 && (
+        <div role="group" aria-label="Camera" className="mt-2 flex max-w-[480px] flex-wrap gap-2">
+          {cameraNames(cameras).map((name, i) => (
+            <Button
+              key={cameras[i].deviceId}
+              type="button"
+              variant={cameras[i].deviceId === cameraId ? "default" : "outline"}
+              aria-pressed={cameras[i].deviceId === cameraId}
+              disabled={starting}
+              onClick={() => cameras[i].deviceId !== cameraId && start(cameras[i].deviceId)}
+              className="h-10 min-w-20 flex-1"
+            >
+              {name}
+            </Button>
+          ))}
+        </div>
+      )}
       {!active ? (
-        <Button type="button" variant="outline" onClick={start} disabled={starting} className="gap-2">
+        <Button type="button" variant="outline" onClick={() => start()} disabled={starting} className="gap-2">
           <Camera className="h-4 w-4" />
           {starting ? "Starting camera..." : label}
         </Button>

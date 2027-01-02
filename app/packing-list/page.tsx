@@ -1637,7 +1637,15 @@ export default function CheckInventoryPage() {
             onChange={handleTabChange}
             variant="segmented"
             compact
+            className="max-md:hidden"
           />
+          {/* Phones only: the same tabs as a dropdown, on one row with the controls button. */}
+          <Select value={currentTab} onValueChange={handleTabChange}>
+            <SelectTrigger className="h-9 min-w-0 flex-1 bg-card font-medium md:hidden" aria-label="Views"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {tabs.map((t) => <SelectItem key={t.id} value={t.id}>{t.label} ({t.count ?? 0})</SelectItem>)}
+            </SelectContent>
+          </Select>
           {/* Phones only: folds the toolbar below away to leave more room for the list. */}
           <Button
             type="button"
@@ -1763,7 +1771,7 @@ export default function CheckInventoryPage() {
             emptyDescription={
               searchTerm ? "Try adjusting your search terms or clearing CRM filters." : undefined
             }
-            simpleFooter={isPendingTab(currentTab)}
+            simpleFooter={isPendingTab(currentTab) && "desktop"}
             currentPage={historyPage}
             itemsPerPage={historyPageSize}
             totalResults={isPendingTab(currentTab) ? undefined : processedTotal}
@@ -1808,19 +1816,22 @@ export default function CheckInventoryPage() {
 
         {/* Process Dialog — Scan -> Compare -> Preview/Edit -> Submit */}
         <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-          {/* Fits the phone screen: never wider than the viewport, no sideways scroll (which made the page zoom out of view). */}
-          <DialogContent className="w-[calc(100vw-1rem)] max-w-2xl md:max-w-5xl max-h-[92dvh] overflow-y-auto overflow-x-hidden p-4 sm:p-6 [&>*]:min-w-0">
-            <DialogHeader>
+          {/* Phones (checked at 360x800): the whole screen, no sideways scroll, action buttons fixed at the bottom. */}
+          <DialogContent className="h-dvh max-h-dvh max-w-2xl content-start gap-3 overflow-y-auto overflow-x-hidden border-0 p-3 sm:h-fit sm:max-h-[92dvh] sm:w-[calc(100vw-1rem)] sm:gap-4 sm:border sm:p-6 md:max-w-5xl [&>*]:min-w-0">
+            <DialogHeader className="pr-8 text-left">
               <DialogTitle>{dialogStep === "scan" ? "Scan Items" : "Review & Confirm"}</DialogTitle>
-              <DialogDescription>
+              <DialogDescription className="sr-only sm:not-sr-only">
                 {dialogStep === "scan"
                   ? "Scan each item's QR label, then enter its qty."
                   : "Check the availability breakdown, edit any qty if needed, then submit."}
               </DialogDescription>
             </DialogHeader>
 
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4">
+            <div className="space-y-3 sm:space-y-4">
+              <p className="break-words text-sm sm:hidden">
+                <span className="font-semibold">{selectedOrder?.orderNo}</span> {selectedOrder?.companyName}
+              </p>
+              <div className="hidden gap-4 sm:grid sm:grid-cols-2">
                 <div className="space-y-2">
                   <Label htmlFor="orderNo">Order No.</Label>
                   <Input id="orderNo" value={selectedOrder?.orderNo || ""} disabled />
@@ -1963,7 +1974,7 @@ export default function CheckInventoryPage() {
                           <div key={itemMatchKey(row.itemName)} className="p-2">
                             <div className="flex items-center gap-2">
                               <div className="min-w-0 flex-1">
-                                <p className="truncate text-sm font-medium">{row.itemName}</p>
+                                <p className="break-words text-sm font-medium sm:truncate">{row.itemName}</p>
                                 <p className="text-xs text-muted-foreground">
                                   Code: {row.itemCode}
                                   {row.serials.length > 0 ? ` · Qty: ${row.serials.length}` : ""}
@@ -2104,12 +2115,12 @@ export default function CheckInventoryPage() {
                           <div key={itemMatchKey(row.itemName)}>
                             <div className="flex items-center gap-2 p-2">
                               <div className="flex-1 min-w-0">
-                                <p className="text-sm font-medium truncate">{row.itemName}</p>
+                                <p className="break-words text-sm font-medium sm:truncate">{row.itemName}</p>
                                 <p className="text-xs text-muted-foreground">Code: {row.itemCode}</p>
                               </div>
                               <Input
                                 type="number"
-                                className="w-24"
+                                className="w-20 sm:w-24"
                                 placeholder="Qty"
                                 value={row.qty}
                                 onChange={(e) => updateScanRowQty(index, e.target.value)}
@@ -2150,7 +2161,7 @@ export default function CheckInventoryPage() {
                       Scan each accessory&apos;s QR label -- these aren&apos;t part of the order&apos;s item list, just a
                       running count carried forward to later stages.
                     </p>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-start gap-2">
                       <QrScanner
                         onScan={handleAccessoryQrScan}
                         onError={setAccessoryScannerError}
@@ -2243,12 +2254,12 @@ export default function CheckInventoryPage() {
                           {accessoryScanRows.map((row, index) => (
                             <div key={itemMatchKey(row.itemName)} className="flex items-center gap-2 p-2">
                               <div className="flex-1 min-w-0">
-                                <p className="text-sm font-medium truncate">{row.itemName}</p>
+                                <p className="break-words text-sm font-medium sm:truncate">{row.itemName}</p>
                                 <p className="text-xs text-muted-foreground">Code: {row.itemCode}</p>
                               </div>
                               <Input
                                 type="number"
-                                className="w-24"
+                                className="w-20 sm:w-24"
                                 placeholder="Qty"
                                 value={row.qty}
                                 onChange={(e) => updateAccessoryQty(index, e.target.value)}
@@ -2263,7 +2274,7 @@ export default function CheckInventoryPage() {
                     </div>
                   </div>
 
-                  <div className="flex justify-end gap-2">
+                  <div className="sticky -bottom-3 z-20 -mx-3 -mb-3 flex gap-2 border-t bg-background p-3 max-sm:[&>button]:flex-1 max-sm:[&>button]:px-2 sm:static sm:m-0 sm:justify-end sm:border-0 sm:p-0">
                     <Button variant="outline" onClick={() => setIsDialogOpen(false)}>
                       Cancel
                     </Button>
@@ -2301,13 +2312,13 @@ export default function CheckInventoryPage() {
                     </Badge>
                   </div>
 
-                  <div className="border rounded-lg overflow-x-auto">
+                  <div className="border rounded-lg overflow-x-auto max-sm:[&_td]:whitespace-normal max-sm:[&_td]:px-1.5 max-sm:[&_th]:px-1.5 max-sm:[&_th]:text-xs">
                     <Table>
                       <TableHeader>
                         <TableRow>
                           <TableHead>Item</TableHead>
                           <TableHead className="text-right">Ordered</TableHead>
-                          <TableHead className="text-right w-28">Scanned</TableHead>
+                          <TableHead className="text-right sm:w-28">Scanned</TableHead>
                           <TableHead className="text-right">Shortage</TableHead>
                         </TableRow>
                       </TableHeader>
@@ -2340,7 +2351,7 @@ export default function CheckInventoryPage() {
                             <TableCell className="text-right">
                               <Input
                                 type="number"
-                                className="w-20 ml-auto text-right"
+                                className="w-16 px-2 ml-auto text-right sm:w-20 sm:px-3"
                                 value={it.scannedQty}
                                 onChange={(e) => updateCompareItemQty(index, e.target.value)}
                               />
@@ -2468,7 +2479,7 @@ export default function CheckInventoryPage() {
                     </div>
                   )}
 
-                  <div className="flex justify-end gap-2">
+                  <div className="sticky -bottom-3 z-20 -mx-3 -mb-3 flex gap-2 border-t bg-background p-3 max-sm:[&>button]:flex-1 max-sm:[&>button]:px-2 sm:static sm:m-0 sm:justify-end sm:border-0 sm:p-0">
                     <Button variant="outline" onClick={() => setDialogStep("scan")} className="gap-2">
                       <ScanLine className="h-4 w-4" />
                       Back to Scan
