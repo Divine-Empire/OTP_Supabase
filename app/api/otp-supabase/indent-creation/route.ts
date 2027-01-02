@@ -15,8 +15,8 @@ import { createTimer } from "@/lib/server-timing"
 //   History            : material_received IS NOT NULL ('Yes', 'Rejected', 'Cancelled' by Order Cancel, or an old 'No')
 //
 // An order can get more than one row, one per item name's first-time
-// shortage — see packing-list/route.ts. Receiving only some items splits the row
-// (Database/117). Reaching History via Yes queues
+// shortage — see packing-list/route.ts. Receiving only some items or qty splits the
+// row (Database/118). Reaching History via Yes queues
 // the order back into Packing List's own Pending tab for re-checking (see
 // material-received/route.ts); 'Rejected' (PATCH below) does not.
 export async function GET(request: Request) {

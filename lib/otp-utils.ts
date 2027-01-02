@@ -397,7 +397,7 @@ export function mapCheckInventoryRowToUI(row: any): any {
   // already resolved in an earlier wave. Both shapes carry the same
   // {item_name, item_code, shortage_qty, shortageLedgerId?} fields — see
   // packing-list/route.ts's GET.
-  const rawItems =
+  const lines: any[] =
     scanType === "repeat" || scanType === "updated"
       ? (row.shortageItems || []).map((it: any) => ({
           item_name: it.item_name,
@@ -408,6 +408,15 @@ export function mapCheckInventoryRowToUI(row: any): any {
           releasedStockAvailable: it.releasedStockAvailable || [],
         }))
       : order.items || []
+  // Scans are matched by item name, so one item on two lines (two receipts waiting to be packed) would count the
+  // same scan twice: keep one line with the total. The first ledger id is the newest (the API sorts them so).
+  const byItem = new Map<string, any>()
+  for (const it of lines) {
+    const same = byItem.get(nameKey(it.item_name))
+    if (same) same.quantity = (Number(same.quantity) || 0) + (Number(it.quantity) || 0)
+    else byItem.set(nameKey(it.item_name), { ...it })
+  }
+  const rawItems = Array.from(byItem.values())
   const itemFields: Record<string, any> = {}
   rawItems.forEach((it: any, idx: number) => {
     const n = idx + 1

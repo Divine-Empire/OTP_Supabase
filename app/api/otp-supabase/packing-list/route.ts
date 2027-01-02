@@ -767,6 +767,24 @@ export async function POST(request: Request) {
 
     const supabase = getSupabaseAdmin()
 
+    // The page shows one line per item and sends its newest ledger row; the older pending rows of that item are the
+    // same line (lib/otp-utils.ts mapCheckInventoryRowToUI). A row that came in after the form opened stays pending.
+    const ledgerIds: string[] = []
+    const tracked = items.filter((it) => it.shortageLedgerId)
+    if (tracked.length > 0) {
+      const { data: open, error: openError } = await supabase
+        .from("otp_check_inventory_shortage")
+        .select("id, item_name, created_at")
+        .eq("order_id", orderId)
+        .eq("status", "pending")
+      if (openError) throw openError
+      for (const it of tracked) {
+        const own = open.find((l) => l.id === it.shortageLedgerId)
+        if (!own) return NextResponse.json({ success: false, error: `${it.item_name}: already packed from another screen. Refresh the page.` }, { status: 409 })
+        ledgerIds.push(...open.filter((l) => nameKey(l.item_name) === nameKey(own.item_name) && l.created_at <= own.created_at).map((l) => l.id))
+      }
+    }
+
     // A fresh scan (no ledger-tracked item) must not open a second indent while an earlier one is still waiting for Material Received.
     if (!items.some((it) => it.shortageLedgerId)) {
       const [{ count: openIndents }, { count: openLedger }] = await Promise.all([
@@ -896,7 +914,6 @@ export async function POST(request: Request) {
       // Every ledger row this scan addressed is done with, whatever the
       // outcome — fully found (no successor) or still short (successor row
       // below carries the remainder forward).
-      const ledgerIds = ledgerTrackedItems.map((it) => it.shortageLedgerId) as string[]
       const { error: resolveError } = await supabase
         .from("otp_check_inventory_shortage")
         .update({ status: "resolved" })

@@ -11,8 +11,9 @@ import { useRouter } from "next/navigation"
 // fitViewport: the page fills the screen below the header and above the footer and does NOT scroll
 // itself -- the page's own table/card scrolls inside (like Lead-To-Order). Default keeps the old
 // behaviour (whole page scrolls).
+// bare: only the sign-in check and the page itself, no sidebar / header / footer (Warehouse Monitor on an external screen).
 // flush: no padding around the page, so a full-bleed card can touch the sidebar / header / footer.
-export function MainLayout({ children, fitViewport = false, flush = false }: { children: React.ReactNode; fitViewport?: boolean; flush?: boolean }) {
+export function MainLayout({ children, fitViewport = false, flush = false, bare = false }: { children: React.ReactNode; fitViewport?: boolean; flush?: boolean; bare?: boolean }) {
   const { isAuthenticated, isLoading } = useAuth()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   // Desktop icon-rail mode, remembered per browser; read after mount so SSR markup stays stable.
@@ -48,6 +49,8 @@ export function MainLayout({ children, fitViewport = false, flush = false }: { c
       </div>
     )
   }
+
+  if (bare) return <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">{children}</div>
 
   return (
     <div className={`bg-background text-foreground flex flex-col ${fitViewport ? "h-dvh overflow-hidden" : "min-h-screen"}`}>

@@ -75,6 +75,10 @@ const DEFAULT_HIDDEN_COLUMNS = new Set(["timestamp"])
 // An item's POs out of po-status rows.
 const posFor = (rows: any[] | null | undefined, item: any) => (rows || []).filter((a) => nameKey(a.item_name) === nameKey(item.item_name))
 
+const allPending = (order: any): Record<string, string> => Object.fromEntries(order.rawItems.map((it: any) => [it.item_name, String(it.qty)]))
+// Same rule as otp_receive_indent_qty (Database/118): a whole number, never more than what is pending.
+const qtyOk = (v: string, pending: number) => Number(v) > 0 && Number(v) <= pending && (Number.isInteger(Number(v)) || Number(v) === pending)
+
 function PoStage({ status }: { status: any }) {
   if (!status) return <span className="text-muted-foreground">-</span>
   const qty = status.receivedQty || status.liftedQty
@@ -108,7 +112,7 @@ export default function IndentCreationPage() {
   // Material Received tab
   const [selectedMROrder, setSelectedMROrder] = useState<any>(null)
   const [isMRDialogOpen, setIsMRDialogOpen] = useState(false)
-  const [receivedNames, setReceivedNames] = useState<string[]>([])
+  const [receivedQty, setReceivedQty] = useState<Record<string, string>>({}) // ticked item name -> received qty as typed
   const [exporting, setExporting] = useState(false)
 
   const [indentNosDialog, setIndentNosDialog] = useState<{ orderNo: string; nos: string[] } | null>(null)
@@ -241,7 +245,7 @@ export default function IndentCreationPage() {
 
   const handleProcessMR = (order: any) => {
     setSelectedMROrder(order)
-    setReceivedNames(order.rawItems.length === 1 ? [order.rawItems[0].item_name] : [])
+    setReceivedQty(order.rawItems.length === 1 ? allPending(order) : {})
     setIsMRDialogOpen(true)
     loadPoStatus(order.indentId)
   }
@@ -366,10 +370,12 @@ export default function IndentCreationPage() {
     }
   }
 
-  // Ticked items move to History and queue the order back into Packing List for a re-check; the rest stay
-  // here (see indent-creation/material-received/route.ts).
+  // The received qty moves to History and queues the order back into Packing List for a re-check; the rest
+  // stays here (see indent-creation/material-received/route.ts).
+  const receivedItems = (selectedMROrder?.rawItems || []).filter((it: any) => it.item_name in receivedQty)
+  const receivedValid = receivedItems.length > 0 && receivedItems.every((it: any) => qtyOk(receivedQty[it.item_name], Number(it.qty)))
   const handleSubmitMR = async () => {
-    if (!selectedMROrder || receivedNames.length === 0) return
+    if (!selectedMROrder || !receivedValid) return
 
     setIsSubmitting(true)
     try {
@@ -378,7 +384,7 @@ export default function IndentCreationPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           indentId: selectedMROrder.indentId,
-          items: receivedNames,
+          items: receivedItems.map((it: any) => ({ item_name: it.item_name, qty: Number(receivedQty[it.item_name]) })),
         }),
       })
       const result = await response.json()
@@ -387,7 +393,7 @@ export default function IndentCreationPage() {
         setIsMRDialogOpen(false)
         setSelectedMROrder(null)
         await fetchMaterialReceivedOrders()
-        toast.success(`Order ${selectedMROrder.orderNo}: received items sent to Packing List.${result.pending ? ` ${result.pending} item(s) still pending here.` : ""}`)
+        toast.success(`Order ${selectedMROrder.orderNo}: received material sent to Packing List.${result.pending ? ` ${result.pending} item(s) still pending here.` : ""}`)
       } else {
         throw new Error(result.error || "Update failed")
       }
@@ -923,15 +929,15 @@ export default function IndentCreationPage() {
             <DialogHeader>
               <DialogTitle>Receive material — {selectedMROrder?.orderNo}</DialogTitle>
               <DialogDescription>
-                Tick the items that have arrived. They go to Packing List; the rest stay pending here.
+                Tick the items that have arrived and enter the received qty. It goes to Packing List; the rest stays pending here.
               </DialogDescription>
               {poStatus?.error && <p className="text-sm text-destructive">Purchase status unavailable: {poStatus.error}</p>}
             </DialogHeader>
             {(selectedMROrder?.rawItems || []).length > 1 && (
               <label className="flex w-fit cursor-pointer items-center gap-3 px-3 text-sm font-medium">
                 <Checkbox
-                  checked={receivedNames.length === selectedMROrder.rawItems.length}
-                  onCheckedChange={(c) => setReceivedNames(c === true ? selectedMROrder.rawItems.map((it: any) => it.item_name) : [])}
+                  checked={receivedItems.length === selectedMROrder.rawItems.length}
+                  onCheckedChange={(c) => setReceivedQty(c === true ? { ...allPending(selectedMROrder), ...receivedQty } : {})}
                 />
                 All items received
               </label>
@@ -939,14 +945,18 @@ export default function IndentCreationPage() {
             <ul className="min-h-0 flex-1 divide-y overflow-y-auto rounded-md border">
               {(selectedMROrder?.rawItems || []).map((it: any) => {
                 const pos = posFor(poStatus?.rows, it)
-                const ticked = receivedNames.includes(it.item_name)
+                const ticked = it.item_name in receivedQty
+                const qty = receivedQty[it.item_name]
+                const pending = Number(it.qty)
                 return (
-                  <li key={it.item_name}>
-                    <label className="flex cursor-pointer items-start gap-3 p-3 hover:bg-accent/50">
+                  <li key={it.item_name} className="flex flex-wrap items-start justify-end gap-x-3 p-3 hover:bg-accent/50">
+                    <label className="flex min-w-[14rem] flex-1 cursor-pointer items-start gap-3">
                       <Checkbox
                         className="mt-0.5"
                         checked={ticked}
-                        onCheckedChange={(c) => setReceivedNames((prev) => (c === true ? [...prev, it.item_name] : prev.filter((n) => n !== it.item_name)))}
+                        onCheckedChange={(c) =>
+                          setReceivedQty(({ [it.item_name]: _, ...others }) => (c === true ? { ...others, [it.item_name]: String(it.qty) } : others))
+                        }
                       />
                       <span className="min-w-0 flex-1 space-y-1">
                         <span className="block break-words text-sm font-medium">{it.item_name}</span>
@@ -964,8 +974,34 @@ export default function IndentCreationPage() {
                           ))
                         )}
                       </span>
-                      <span className="shrink-0 text-sm">Qty {it.qty}</span>
                     </label>
+                    <div className="shrink-0 text-right text-sm">
+                      {ticked ? (
+                        <>
+                          <span className="flex items-center gap-2">
+                            <Input
+                              type="number"
+                              min={1}
+                              max={pending}
+                              step={1}
+                              value={qty}
+                              onChange={(e) => setReceivedQty((prev) => ({ ...prev, [it.item_name]: e.target.value }))}
+                              aria-label={`Received qty of ${it.item_name}`}
+                              aria-invalid={!qtyOk(qty, pending)}
+                              className="h-8 w-20 text-right"
+                            />
+                            of {it.qty}
+                          </span>
+                          {!qtyOk(qty, pending) ? (
+                            <span className="block text-xs text-destructive">Enter 1 to {it.qty}</span>
+                          ) : (
+                            Number(qty) < pending && <span className="block text-xs text-muted-foreground">{pending - Number(qty)} stays pending</span>
+                          )}
+                        </>
+                      ) : (
+                        <>Qty {it.qty}</>
+                      )}
+                    </div>
                   </li>
                 )
               })}
@@ -974,9 +1010,9 @@ export default function IndentCreationPage() {
               <Button variant="outline" disabled={isSubmitting} onClick={() => setIsMRDialogOpen(false)}>
                 Cancel
               </Button>
-              <Button onClick={handleSubmitMR} disabled={receivedNames.length === 0 || isSubmitting}>
+              <Button onClick={handleSubmitMR} disabled={!receivedValid || isSubmitting}>
                 {isSubmitting && <RefreshCw className="h-4 w-4 mr-2 animate-spin" />}
-                {isSubmitting ? "Saving…" : `Receive ${receivedNames.length || ""} item${receivedNames.length === 1 ? "" : "s"}`}
+                {isSubmitting ? "Saving…" : `Receive ${receivedItems.length || ""} item${receivedItems.length === 1 ? "" : "s"}`}
               </Button>
             </div>
           </DialogContent>
