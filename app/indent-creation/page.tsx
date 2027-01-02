@@ -10,7 +10,8 @@ import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { RefreshCw, Eye } from "lucide-react"
+import { Checkbox } from "@/components/ui/checkbox"
+import { RefreshCw, Eye, Download } from "lucide-react"
 import { useServerHistory } from "@/hooks/use-server-history"
 import { useColumnPrefs } from "@/hooks/use-column-prefs"
 import { stageDeepLink } from "@/lib/deep-link"
@@ -21,7 +22,8 @@ import { filterByAccess, crmNameOptionsFrom } from "@/lib/access"
 import { MobileRecordCard } from "@/components/mobile-record-card"
 import { StatusTabs, ColumnSelector, FilterSearch, FilterChips, DataTable, StatusBadge, StageFiltersDialog, useConfirmDialog, useStageFilters } from "@/components/shared"
 import { plannedActualFirst } from "@/lib/stage-columns"
-import { indentCreationFor } from "@/lib/packed-qty"
+import { indentCreationFor, nameKey } from "@/lib/packed-qty"
+import { csvCell, downloadCsv } from "@/lib/csv"
 import { INDENT_WAREHOUSES, indentWarehouseFor } from "@/lib/locations"
 
 // Base columns shared across all 3 tabs.
@@ -70,6 +72,19 @@ const historyColumns = plannedActualFirst([
 const TAB_COLUMNS = { pending: pendingColumns, "material-received": materialReceivedColumns, history: historyColumns }
 const DEFAULT_HIDDEN_COLUMNS = new Set(["timestamp"])
 
+// An item's POs out of po-status rows.
+const posFor = (rows: any[] | null | undefined, item: any) => (rows || []).filter((a) => nameKey(a.item_name) === nameKey(item.item_name))
+
+function PoStage({ status }: { status: any }) {
+  if (!status) return <span className="text-muted-foreground">-</span>
+  const qty = status.receivedQty || status.liftedQty
+  return (
+    <StatusBadge tone={status.stage === "Material Received" ? "success" : /Cancelled|Rejected/.test(status.stage) ? "danger" : "info"}>
+      {status.stage}{qty > 0 ? ` ${qty}` : ""}
+    </StatusBadge>
+  )
+}
+
 export default function IndentCreationPage() {
   const [pendingOrders, setPendingOrders] = useState<any[]>([])
   const [materialReceivedOrders, setMaterialReceivedOrders] = useState<any[]>([])
@@ -93,7 +108,8 @@ export default function IndentCreationPage() {
   // Material Received tab
   const [selectedMROrder, setSelectedMROrder] = useState<any>(null)
   const [isMRDialogOpen, setIsMRDialogOpen] = useState(false)
-  const [materialReceivedValue, setMaterialReceivedValue] = useState("")
+  const [receivedNames, setReceivedNames] = useState<string[]>([])
+  const [exporting, setExporting] = useState(false)
 
   const [indentNosDialog, setIndentNosDialog] = useState<{ orderNo: string; nos: string[] } | null>(null)
   const [itemListDialogOpen, setItemListDialogOpen] = useState(false)
@@ -225,19 +241,22 @@ export default function IndentCreationPage() {
 
   const handleProcessMR = (order: any) => {
     setSelectedMROrder(order)
-    setMaterialReceivedValue("")
+    setReceivedNames(order.rawItems.length === 1 ? [order.rawItems[0].item_name] : [])
     setIsMRDialogOpen(true)
+    loadPoStatus(order.indentId)
   }
 
   const loadPoStatus = async (indentId: string) => {
     setPoStatus({ indentId, rows: null, error: null })
+    // A slow answer must not land on another row opened meanwhile.
+    const show = (next: NonNullable<typeof poStatus>) => setPoStatus((cur) => (cur?.indentId === indentId ? next : cur))
     try {
       const res = await fetch(`/api/otp-supabase/indent-creation/po-status?indentId=${indentId}`)
       const json = await res.json()
       if (!json.success) throw new Error(json.error || "Could not load PO status")
-      setPoStatus({ indentId, rows: json.data, error: json.statusError })
+      show({ indentId, rows: json.data, error: json.statusError })
     } catch (err: any) {
-      setPoStatus({ indentId, rows: [], error: err.message })
+      show({ indentId, rows: [], error: err.message })
     }
   }
 
@@ -347,11 +366,10 @@ export default function IndentCreationPage() {
     }
   }
 
-  // Submits Material Received (Yes/No) — moves the row to History either
-  // way, and queues the order back into Packing List's own Pending for a
-  // re-check (see indent-creation/material-received/route.ts).
+  // Ticked items move to History and queue the order back into Packing List for a re-check; the rest stay
+  // here (see indent-creation/material-received/route.ts).
   const handleSubmitMR = async () => {
-    if (!selectedMROrder || !materialReceivedValue) return
+    if (!selectedMROrder || receivedNames.length === 0) return
 
     setIsSubmitting(true)
     try {
@@ -359,9 +377,8 @@ export default function IndentCreationPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          indentId: selectedMROrder.indentId || selectedMROrder.id,
-          materialReceived: materialReceivedValue,
-          materialReceivedBy: currentUser?.fullName || currentUser?.username || "Admin",
+          indentId: selectedMROrder.indentId,
+          items: receivedNames,
         }),
       })
       const result = await response.json()
@@ -370,7 +387,7 @@ export default function IndentCreationPage() {
         setIsMRDialogOpen(false)
         setSelectedMROrder(null)
         await fetchMaterialReceivedOrders()
-        toast.success(`Order ${selectedMROrder.orderNo} — Material Received recorded. Packing List will show it again for a re-check.`)
+        toast.success(`Order ${selectedMROrder.orderNo}: received items sent to Packing List.${result.pending ? ` ${result.pending} item(s) still pending here.` : ""}`)
       } else {
         throw new Error(result.error || "Update failed")
       }
@@ -379,6 +396,38 @@ export default function IndentCreationPage() {
       toast.error(`Error: ${err.message}`)
     } finally {
       setIsSubmitting(false)
+    }
+  }
+
+  // One row per order on screen (search and filters applied); items and POs as numbered lines inside one cell.
+  const handleExport = async () => {
+    setExporting(true)
+    try {
+      const res = await fetch("/api/otp-supabase/indent-creation/po-status")
+      const json = await res.json()
+      if (!json.success) throw new Error(json.error || "Could not load PO details")
+      const lines = [["Order No.", "Company Name", "Quotation No.", "Items List", "PO Attached", "PO Number"].join(",")]
+      for (const order of filteredMaterialReceivedOrders) {
+        const rows = json.data.filter((a: any) => a.indent_creation_id === order.indentId && a.active)
+        const pos: string[] = order.rawItems.map((it: any) => Array.from(new Set(posFor(rows, it).map((a) => a.po_number))).join(", "))
+        const done = pos.filter(Boolean).length
+        lines.push(
+          [
+            order.orderNo,
+            order.companyName,
+            order.quotationNo,
+            order.rawItems.map((it: any, i: number) => `${i + 1}. ${it.item_name} - Qty ${it.qty}`).join("\n"),
+            done === 0 ? "No" : done === pos.length ? "Yes" : `Partial (${done}/${pos.length})`,
+            done ? pos.map((po, i) => `${i + 1}. ${po || "No PO"}`).join("\n") : "",
+          ].map((v) => csvCell(v, true)).join(",")
+        )
+      }
+      downloadCsv(lines, `material-receiving_${new Date().toLocaleDateString("en-CA")}.csv`)
+      if (json.statusError) toast.warning("Exported, but Purchase could not be reached", { description: `${json.statusError}. Some PO numbers may be missing.` })
+    } catch (err: any) {
+      toast.error(`Export failed: ${err.message}`)
+    } finally {
+      setExporting(false)
     }
   }
 
@@ -470,6 +519,7 @@ export default function IndentCreationPage() {
             <Button
               size="sm"
               onClick={() => handleProcessMR(order)}
+              disabled={pfmsSending.has(order.indentId)}
               className="h-7 px-2.5 text-xs font-medium bg-primary text-primary-foreground hover:bg-primary/90"
             >
               Process
@@ -620,6 +670,18 @@ export default function IndentCreationPage() {
             <RefreshCw className="h-3.5 w-3.5" />
             <span>Refresh</span>
           </Button>
+          {currentTab === "material-received" && (
+            <Button
+              onClick={handleExport}
+              disabled={exporting || filteredMaterialReceivedOrders.length === 0}
+              variant="outline"
+              size="sm"
+              className="h-9 gap-1.5 text-xs font-medium border-input bg-card hover:bg-accent"
+            >
+              {exporting ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+              <span>Export</span>
+            </Button>
+          )}
           <ColumnSelector {...columns} />
         </div>
 
@@ -855,57 +917,79 @@ export default function IndentCreationPage() {
           </DialogContent>
         </Dialog>
 
-        {/* Material Received -> History: Yes/No confirmation */}
-        <Dialog open={isMRDialogOpen} onOpenChange={setIsMRDialogOpen}>
-          <DialogContent className="max-w-md">
+        {/* Material Receiving: tick the items that arrived; the rest stay pending */}
+        <Dialog open={isMRDialogOpen} onOpenChange={(o) => !isSubmitting && setIsMRDialogOpen(o)}>
+          <DialogContent className="flex max-h-[85vh] max-w-2xl flex-col overflow-hidden">
             <DialogHeader>
-              <DialogTitle>Material Received</DialogTitle>
-              <DialogDescription>Confirm whether the indented material has been received.</DialogDescription>
+              <DialogTitle>Receive material — {selectedMROrder?.orderNo}</DialogTitle>
+              <DialogDescription>
+                Tick the items that have arrived. They go to Packing List; the rest stay pending here.
+              </DialogDescription>
+              {poStatus?.error && <p className="text-sm text-destructive">Purchase status unavailable: {poStatus.error}</p>}
             </DialogHeader>
-            <div className="space-y-4">
-              <div className="space-y-2">
-                <Label htmlFor="orderNoMR">Order No.</Label>
-                <Input id="orderNoMR" value={selectedMROrder?.orderNo || ""} disabled />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="materialReceived">Material Received *</Label>
-                <Select value={materialReceivedValue} onValueChange={setMaterialReceivedValue}>
-                  <SelectTrigger id="materialReceived">
-                    <SelectValue placeholder="Select" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="Yes">Yes</SelectItem>
-                    <SelectItem value="No">No</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="flex justify-end gap-2">
-                <Button variant="outline" onClick={() => setIsMRDialogOpen(false)}>
-                  Cancel
-                </Button>
-                <Button onClick={handleSubmitMR} disabled={!materialReceivedValue || isSubmitting}>
-                  {isSubmitting ? (
-                    <>
-                      <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
-                      Processing...
-                    </>
-                  ) : (
-                    "Submit"
-                  )}
-                </Button>
-              </div>
+            {(selectedMROrder?.rawItems || []).length > 1 && (
+              <label className="flex w-fit cursor-pointer items-center gap-3 px-3 text-sm font-medium">
+                <Checkbox
+                  checked={receivedNames.length === selectedMROrder.rawItems.length}
+                  onCheckedChange={(c) => setReceivedNames(c === true ? selectedMROrder.rawItems.map((it: any) => it.item_name) : [])}
+                />
+                All items received
+              </label>
+            )}
+            <ul className="min-h-0 flex-1 divide-y overflow-y-auto rounded-md border">
+              {(selectedMROrder?.rawItems || []).map((it: any) => {
+                const pos = posFor(poStatus?.rows, it)
+                const ticked = receivedNames.includes(it.item_name)
+                return (
+                  <li key={it.item_name}>
+                    <label className="flex cursor-pointer items-start gap-3 p-3 hover:bg-accent/50">
+                      <Checkbox
+                        className="mt-0.5"
+                        checked={ticked}
+                        onCheckedChange={(c) => setReceivedNames((prev) => (c === true ? [...prev, it.item_name] : prev.filter((n) => n !== it.item_name)))}
+                      />
+                      <span className="min-w-0 flex-1 space-y-1">
+                        <span className="block break-words text-sm font-medium">{it.item_name}</span>
+                        {poStatus?.rows === null ? (
+                          <span className="block text-xs text-muted-foreground">Loading PO…</span>
+                        ) : pos.length === 0 ? (
+                          <span className={`block text-xs ${ticked && !poStatus?.error ? "text-destructive" : "text-muted-foreground"}`}>
+                            {ticked && !poStatus?.error ? "No PO is attached to this item. Check that it has really arrived." : "No PO yet"}
+                          </span>
+                        ) : (
+                          pos.map((a: any, i: number) => (
+                            <span key={i} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                              {a.po_number} <PoStage status={a.status} />
+                            </span>
+                          ))
+                        )}
+                      </span>
+                      <span className="shrink-0 text-sm">Qty {it.qty}</span>
+                    </label>
+                  </li>
+                )
+              })}
+            </ul>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" disabled={isSubmitting} onClick={() => setIsMRDialogOpen(false)}>
+                Cancel
+              </Button>
+              <Button onClick={handleSubmitMR} disabled={receivedNames.length === 0 || isSubmitting}>
+                {isSubmitting && <RefreshCw className="h-4 w-4 mr-2 animate-spin" />}
+                {isSubmitting ? "Saving…" : `Receive ${receivedNames.length || ""} item${receivedNames.length === 1 ? "" : "s"}`}
+              </Button>
             </div>
           </DialogContent>
         </Dialog>
 
         {/* Indent numbers PFMS returned for this row (one per item) */}
         <Dialog open={!!indentNosDialog} onOpenChange={(o) => !o && setIndentNosDialog(null)}>
-          <DialogContent className="max-w-sm">
+          <DialogContent className="flex max-h-[85vh] max-w-sm flex-col overflow-hidden">
             <DialogHeader>
               <DialogTitle>Indent No.</DialogTitle>
               <DialogDescription>Order {indentNosDialog?.orderNo} — one Purchase indent per item.</DialogDescription>
             </DialogHeader>
-            <ul className="divide-y rounded-md border text-sm">
+            <ul className="min-h-0 flex-1 divide-y overflow-y-auto rounded-md border text-sm">
               {indentNosDialog?.nos.map((n) => (
                 <li key={n} className="px-3 py-2 font-medium">{n}</li>
               ))}
@@ -929,7 +1013,7 @@ export default function IndentCreationPage() {
               {poStatus?.error && <DialogDescription className="text-destructive">Purchase status unavailable: {poStatus.error}</DialogDescription>}
             </DialogHeader>
             <div className="flex-1 overflow-y-auto border rounded-md">
-            <Table>
+            <Table containerClassName="overflow-visible">
               <TableHeader className="sticky top-0 bg-background z-10">
                 <TableRow>
                   <TableHead className="w-12">#</TableHead>
@@ -954,9 +1038,7 @@ export default function IndentCreationPage() {
                       <TableCell className="text-right">{item.qty}</TableCell>
                       {poStatus &&
                         (() => {
-                          const links = (poStatus.rows || []).filter(
-                            (a: any) => (a.item_name || "").trim().toLowerCase() === (item.item_name || "").trim().toLowerCase()
-                          )
+                          const links = posFor(poStatus.rows, item)
                           if (poStatus.rows === null) return <TableCell colSpan={2} className="text-muted-foreground">Loading…</TableCell>
                           if (links.length === 0) return <TableCell colSpan={2} className="text-muted-foreground">No PO yet</TableCell>
                           return (
@@ -969,14 +1051,7 @@ export default function IndentCreationPage() {
                               <TableCell>
                                 {links.map((a: any, i: number) => (
                                   <p key={i} className="whitespace-nowrap">
-                                    {a.status ? (
-                                      <StatusBadge tone={a.status.stage === "Material Received" ? "success" : /Cancelled|Rejected/.test(a.status.stage) ? "danger" : "info"}>
-                                        {a.status.stage}
-                                        {a.status.receivedQty > 0 ? ` ${a.status.receivedQty}` : a.status.liftedQty > 0 ? ` ${a.status.liftedQty}` : ""}
-                                      </StatusBadge>
-                                    ) : (
-                                      <span className="text-muted-foreground">-</span>
-                                    )}
+                                    <PoStage status={a.status} />
                                   </p>
                                 ))}
                               </TableCell>

@@ -605,7 +605,7 @@ export default function OrderAcceptablePage() {
               <DialogTitle>Item List</DialogTitle>
             </DialogHeader>
             <div className="max-h-[60vh] overflow-y-auto border rounded-md">
-              <Table>
+              <Table containerClassName="overflow-visible">
                 <TableHeader className="sticky top-0 bg-background z-10 shadow-sm">
                   <TableRow>
                     <TableHead className="w-12">#</TableHead>

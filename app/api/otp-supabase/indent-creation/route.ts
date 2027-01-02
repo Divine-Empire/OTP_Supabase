@@ -12,10 +12,11 @@ import { createTimer } from "@/lib/server-timing"
 //
 //   Pending            : indent_created_at IS NULL AND material_received IS NULL
 //   Material Received  : indent_created_at IS NOT NULL AND material_received IS NULL
-//   History            : material_received IS NOT NULL ('Yes', 'No', 'Rejected', or 'Cancelled' by Order Cancel)
+//   History            : material_received IS NOT NULL ('Yes', 'Rejected', 'Cancelled' by Order Cancel, or an old 'No')
 //
 // An order can get more than one row, one per item name's first-time
-// shortage — see packing-list/route.ts. Reaching History via Yes/No queues
+// shortage — see packing-list/route.ts. Receiving only some items splits the row
+// (Database/117). Reaching History via Yes queues
 // the order back into Packing List's own Pending tab for re-checking (see
 // material-received/route.ts); 'Rejected' (PATCH below) does not.
 export async function GET(request: Request) {

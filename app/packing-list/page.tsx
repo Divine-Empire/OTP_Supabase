@@ -2505,7 +2505,7 @@ export default function CheckInventoryPage() {
               </DialogDescription>
             </DialogHeader>
             <div className="flex-1 overflow-y-auto border rounded-md">
-              <Table>
+              <Table containerClassName="overflow-visible">
                 <TableHeader className="sticky top-0 bg-background z-10">
                   <TableRow>
                     <TableHead>Item</TableHead>
@@ -2668,7 +2668,7 @@ export default function CheckInventoryPage() {
               </DialogDescription>
             </DialogHeader>
             <div className="flex-1 overflow-y-auto border rounded-md">
-              <Table>
+              <Table containerClassName="overflow-visible">
                 <TableHeader className="sticky top-0 bg-background z-10">
                   <TableRow>
                     <TableHead className="h-9 px-2 text-xs sm:px-4 sm:text-sm">Item</TableHead>
@@ -2716,7 +2716,7 @@ export default function CheckInventoryPage() {
               </div>
             </DialogHeader>
             <div className="flex-1 overflow-y-auto border rounded-md">
-            <Table>
+            <Table containerClassName="overflow-visible">
               <TableHeader className="sticky top-0 bg-background z-10">
                 <TableRow>
                   <TableHead className="w-12">#</TableHead>
@@ -2755,7 +2755,7 @@ export default function CheckInventoryPage() {
               <DialogTitle>Item List</DialogTitle>
             </DialogHeader>
             <div className="flex-1 overflow-y-auto border rounded-md">
-            <Table>
+            <Table containerClassName="overflow-visible">
               <TableHeader className="sticky top-0 bg-background z-10">
                 <TableRow>
                   <TableHead className="w-12">#</TableHead>

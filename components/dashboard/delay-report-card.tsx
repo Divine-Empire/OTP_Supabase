@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react"
 import { Download, Search } from "lucide-react"
+import { csvCell, downloadCsv } from "@/lib/csv"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -81,15 +82,8 @@ function Delay({ value }: { value: number | null }) {
 }
 
 // Same text the table shows (d/h/m, "-" for no data), plus one numeric
-// minutes column so the file is usable in a spreadsheet. Excel needs the BOM
-// to read UTF-8; a leading = + - @ in a TEXT cell is neutralised so an order
-// number can never run as a formula.
-function csvCell(value: string, isText = false): string {
-  const safe = isText && /^[=+\-@\t\r]/.test(value) ? `'${value}` : value
-  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
-}
-
-function buildDelayCsv(rows: DelayRow[]): string {
+// minutes column so the file is usable in a spreadsheet.
+function buildDelayCsv(rows: DelayRow[]): string[] {
   const header = ["Order No.", "Order Acceptable", ...STAGE_COLUMNS.map((c) => c.label), "Packaging and Dispatch At", "Total Delay", "Total Delay (minutes)"]
   const lines = [header.map((h) => csvCell(h)).join(",")]
   for (const row of rows) {
@@ -106,7 +100,7 @@ function buildDelayCsv(rows: DelayRow[]): string {
     ]
     lines.push(cells.join(","))
   }
-  return "\uFEFF" + lines.join("\r\n") + "\r\n"
+  return lines
 }
 
 export function DelayReportCard() {
@@ -155,15 +149,7 @@ export function DelayReportCard() {
 
   const handleExport = () => {
     if (!data || rows.length === 0) return
-    const blob = new Blob([buildDelayCsv(rows)], { type: "text/csv;charset=utf-8" })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement("a")
-    a.href = url
-    a.download = `delay-report_${data.from}_to_${data.to}.csv`
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    URL.revokeObjectURL(url)
+    downloadCsv(buildDelayCsv(rows), `delay-report_${data.from}_to_${data.to}.csv`)
   }
 
   return (

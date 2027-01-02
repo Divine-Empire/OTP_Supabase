@@ -1209,7 +1209,7 @@ export default function PreInvoicePage() {
               <DialogTitle>Item List</DialogTitle>
             </DialogHeader>
             <div className="flex-1 overflow-y-auto border rounded-md">
-            <Table>
+            <Table containerClassName="overflow-visible">
               <TableHeader className="sticky top-0 bg-background z-10">
                 <TableRow>
                   <TableHead className="w-12">#</TableHead>
